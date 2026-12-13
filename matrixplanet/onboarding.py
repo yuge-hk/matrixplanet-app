@@ -174,9 +174,7 @@ class Onboarding(QDialog):
         if not token:
             self.account_hint.setText("没有 Token 也可以，之后再填")
             return
-        values = dict(scenes.get_settings("todo"))
-        values["token"] = token
-        self.window.apply_scene_settings("todo", values)
+        self.window.apply_todo_settings({"token": token})
 
     def _test(self) -> None:
         token = self.token.text().strip()

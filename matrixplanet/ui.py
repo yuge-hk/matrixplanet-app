@@ -1,7 +1,9 @@
 """Tray icon and settings window (dark two-column layout)."""
 from __future__ import annotations
 
+import json
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -179,10 +181,11 @@ class ScenePreview(QThread):
 class SceneSettingsDialog(QDialog):
     """Auto-generated form from ``Scene.settings`` with a live preview."""
 
-    def __init__(self, window: "SettingsWindow", scene, values: Dict) -> None:
+    def __init__(self, window: "SettingsWindow", scene, values: Dict, row: int) -> None:
         super().__init__(window)
         self.window = window
         self.scene = scene
+        self.row = row
         self.setWindowTitle(f"{scene.title} · 画面设置")
         self.setWindowIcon(app_icon())
         self.resize(900, 520)
@@ -367,7 +370,7 @@ class SceneSettingsDialog(QDialog):
 
     def _accept(self) -> None:
         self._closing = True
-        self.window.apply_scene_settings(self.scene.key, self._values())
+        self.window.apply_entry_settings(self.row, self._values())
         self.accept()
 
     def reject(self) -> None:
@@ -491,8 +494,8 @@ class SettingsWindow(QWidget):
         worker.frame.connect(self.preview.set_image)
         worker.scene_changed.connect(self._on_scene)
 
-        for item in (cfg.playlist or [{"scene": "todo", "seconds": 30}]):
-            self._append(item.get("scene"), int(item.get("seconds", 30)))
+        for entry in (cfg.playlist or [scenes.make_entry("todo", 30)]):
+            self._append_entry(scenes.normalize_entry(dict(entry)))
         self._recalc_total()
         self._apply(live=False)
         self.worker.set_token(self.token)
@@ -628,19 +631,29 @@ class SettingsWindow(QWidget):
     # ------------------------------------------------------------------
     # playlist
     # ------------------------------------------------------------------
-    def _append(self, key: Optional[str], seconds: int) -> None:
+    def _append_entry(self, entry: Dict) -> None:
         from PySide6.QtWidgets import QListWidgetItem
-        sc = scenes.get(key or "todo")
         item = QListWidgetItem()
-        item.setData(Qt.UserRole, {"key": sc.key, "title": sc.title, "seconds": seconds})
+        item.setData(Qt.UserRole, dict(entry))
         self._saving_guard = True
         self.list.addItem(item)
         self._saving_guard = False
 
+    def _rows(self) -> List[Dict]:
+        return [dict(self.list.item(i).data(Qt.UserRole) or {})
+                for i in range(self.list.count())]
+
+    def _renumber(self) -> None:
+        rows = self._rows()
+        for i, title in enumerate(scenes.display_titles(rows)):
+            item = self.list.item(i)
+            data = dict(item.data(Qt.UserRole) or {})
+            if data.get("title") != title:
+                data["title"] = title
+                item.setData(Qt.UserRole, data)
+
     def _add_scene(self, key: str) -> None:
-        sec = 30 if key == "todo" else 10
-        self._append(key, sec)
-        self._recalc_total()
+        self._append_entry(scenes.make_entry(key, 30 if key == "todo" else 10))
         self._apply()
 
     def _remove_selected(self) -> None:
@@ -650,22 +663,15 @@ class SettingsWindow(QWidget):
         if row < 0:
             row = self.list.count() - 1
         self.list.takeItem(row)
-        self._recalc_total()
         self._apply()
 
-    def _rows(self) -> List[Dict]:
-        out = []
-        for i in range(self.list.count()):
-            data = self.list.item(i).data(Qt.UserRole) or {}
-            out.append({"scene": data.get("key"), "seconds": int(data.get("seconds", 30))})
-        return out
-
     def _recalc_total(self) -> None:
-        self.total.setText(f"一轮 {sum(r['seconds'] for r in self._rows())} 秒")
+        self.total.setText(f"一轮 {sum(e.get('seconds', 30) for e in self._rows())} 秒")
 
     def _apply(self, live: bool = True) -> None:
         if self._saving_guard:
             return
+        self._renumber()
         self._recalc_total()
         rows = self._rows()
         if live:
@@ -684,23 +690,33 @@ class SettingsWindow(QWidget):
         self._apply()
 
     def _copy_row(self, row: int) -> None:
-        data = dict(self.list.item(row).data(Qt.UserRole) or {})
-        self._append(data.get("key"), int(data.get("seconds", 30)))
+        rows = self._rows()
+        if row >= len(rows):
+            return
+        entry = json.loads(json.dumps(rows[row]))
+        entry["id"] = uuid.uuid4().hex[:8]
+        rows.insert(row + 1, entry)
+        self._rebuild(rows)
+        self.list.setCurrentRow(row + 1)
         self._apply()
 
     def _move_row(self, row: int, delta: int) -> None:
-        target = row + delta
-        if not (0 <= target < self.list.count()):
-            return
         rows = self._rows()
+        target = row + delta
+        if not (0 <= target < len(rows)):
+            return
         rows[row], rows[target] = rows[target], rows[row]
-        self._saving_guard = True
-        self.list.clear()
-        for r in rows:
-            self._append(r["scene"], r["seconds"])
-        self._saving_guard = False
+        self._rebuild(rows)
         self.list.setCurrentRow(target)
         self._apply()
+
+    def _rebuild(self, rows: List[Dict]) -> None:
+        self._saving_guard = True
+        self.list.clear()
+        for entry in rows:
+            self._append_entry(entry)
+        self._saving_guard = False
+        self._renumber()
 
     def _set_current(self, row: int) -> None:
         self.worker.set_current(row)
@@ -727,7 +743,7 @@ class SettingsWindow(QWidget):
             a.triggered.connect(lambda _=False, v=s: self._set_seconds(row, v))
 
         menu.addSeparator()
-        act = menu.addAction("复制一份")
+        act = menu.addAction("复制画面")
         act.triggered.connect(lambda: self._copy_row(row))
         act = menu.addAction("上移")
         act.triggered.connect(lambda: self._move_row(row, -1))
@@ -738,41 +754,54 @@ class SettingsWindow(QWidget):
         menu.exec(self.list.viewport().mapToGlobal(pos))
 
     def _open_settings(self, row: int) -> None:
-        item = self.list.item(row)
-        if not item:
+        rows = self._rows()
+        if row >= len(rows):
             return
-        key = (item.data(Qt.UserRole) or {}).get("key")
-        scene = scenes.get(key)
-        values = scenes.get_settings(scene.key)
+        entry = rows[row]
+        scene = scenes.get(entry["scene"])
+        values = dict(entry.get("settings") or {})
         if scene.key == "todo":
             values["token"] = self.token
-        SceneSettingsDialog(self, scene, values).exec()
+        dlg = SceneSettingsDialog(self, scene, values, row)
+        dlg.exec()
 
-    # ------------------------------------------------------------------
-    # scene settings
-    # ------------------------------------------------------------------
-    def apply_scene_settings(self, key: str, values: Dict) -> None:
+    def apply_entry_settings(self, row: int, values: Dict) -> None:
+        rows = self._rows()
+        if row >= len(rows):
+            return
+        entry = rows[row]
         values = dict(values)
-        if key == "todo":
-            token = values.pop("token", "")
-            self.token = token
-            if token and secrets_store.available() and secrets_store.set("todo.token", token):
-                self._token_in_keychain = True
-            else:
-                self._token_in_keychain = False
-            self.worker.set_token(token)
-            if "refresh" in values:
-                self.cfg.todo_refresh = int(values["refresh"])
-                self.worker.set_refresh(int(values["refresh"]))
-        scenes.set_settings(key, values)
-        self._collect_scene_settings()
-        self.worker.refresh_now()
+        if entry["scene"] == "todo":
+            token = values.pop("token", self.token)
+            self._set_token(token)
+        entry["settings"] = {**(entry.get("settings") or {}), **values}
+        item = self.list.item(row)
+        item.setData(Qt.UserRole, entry)
+        self.worker.set_playlist(self._rows(), self.rotation.isChecked())
+        self.cfg.playlist = self._rows()
         self._touch()
         self._update_banner()
 
-    def _collect_scene_settings(self) -> None:
-        self.cfg.scene_settings = {sc.key: scenes.public_settings(sc.key)
-                                   for sc in scenes.all_scenes()}
+    def _set_token(self, token: str) -> None:
+        self.token = token
+        if token and secrets_store.available() and secrets_store.set("todo.token", token):
+            self._token_in_keychain = True
+        else:
+            self._token_in_keychain = False
+        self.worker.set_token(token)
+
+    def apply_todo_settings(self, values: Dict) -> None:
+        rows = self._rows()
+        for i, entry in enumerate(rows):
+            if entry["scene"] == "todo":
+                self.apply_entry_settings(i, values)
+                return
+
+    def apply_playlist(self, rows: List[Dict], rotation: bool = True) -> None:
+        self.rotation.setChecked(rotation)
+        entries = [scenes.normalize_entry(dict(r)) for r in rows]
+        self._rebuild(entries)
+        self._apply()
 
     # ------------------------------------------------------------------
     # settings

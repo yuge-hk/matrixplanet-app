@@ -50,8 +50,8 @@ class Worker(QThread):
 
     # -- ui thread API --------------------------------------------------
     def set_playlist(self, playlist: List[Dict], rotation: bool) -> None:
-        current = self.current.get("scene") if self.playlist else None
-        clean = [p for p in playlist if p.get("scene")]
+        current = self.current if self.playlist else None
+        clean = [scenes.normalize_entry(dict(p)) for p in playlist if p.get("scene")]
         self.playlist = clean or [{"scene": "todo", "seconds": 30}]
         self.rotation = rotation
 
@@ -62,7 +62,11 @@ class Worker(QThread):
         else:
             # keep showing the same scene while the user edits the playlist
             idx = next((i for i, p in enumerate(self.playlist)
-                        if p.get("scene") == current), None)
+                        if current and p.get("id") == current.get("id")), None)
+            if idx is None:
+                key = current.get("scene") if current else None
+                idx = next((i for i, p in enumerate(self.playlist)
+                            if p.get("scene") == key), None)
             if idx is None:
                 self.index = min(self.index, len(self.playlist) - 1)
                 self._scene_start = 0.0
@@ -225,9 +229,9 @@ class Worker(QThread):
                     self._fetch()
 
                 if self._force or now - last_render >= scene.interval:
+                    settings = self.current.get("settings") or scenes.get_settings(scene.key)
                     ctx = scenes.SceneContext(datetime.now(), self._tasks, self._synced,
-                                              self._todo_error, scenes.get_settings(scene.key),
-                                              syncing=self._fetching)
+                                              self._todo_error, settings, syncing=self._fetching)
                     img = scenes.dim(scene.render(ctx), self.brightness)
                     prev = present(dev, prev, to_buffer(img))
                     self.frame.emit(to_qimage(img))

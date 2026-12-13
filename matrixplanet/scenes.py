@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import importlib.util
 import math
+import uuid
 import os
 import re
 import sys
@@ -170,6 +171,53 @@ def get_settings(key: str) -> Dict:
 
 def set_settings(key: str, values: Dict) -> None:
     _SETTINGS[key] = dict(values)
+
+
+def make_entry(key: str, seconds: int = 30, settings: Dict = None,
+               legacy: Dict = None) -> Dict:
+    scene = get(key)
+    base = scene_defaults(scene)
+    baseline = dict(legacy or {})
+    for f in scene.settings:
+        if f.get("secret"):
+            baseline.pop(f["key"], None)
+    base.update(baseline)
+    base.update(settings or {})
+    return {"id": uuid.uuid4().hex[:8], "scene": scene.key,
+            "seconds": max(3, int(seconds)), "settings": base}
+
+
+def normalize_entry(entry: Dict, legacy: Dict = None) -> Dict:
+    if not isinstance(entry, dict) or not entry.get("scene"):
+        return make_entry("todo", 30)
+    scene = get(entry["scene"])
+    base = scene_defaults(scene)
+    if legacy:
+        base.update({k: v for k, v in legacy.items() if k in base})
+    base.update(entry.get("settings") or {})
+    for f in scene.settings:
+        if f.get("secret"):
+            base.pop(f["key"], None)
+    entry["id"] = entry.get("id") or uuid.uuid4().hex[:8]
+    entry["scene"] = scene.key
+    entry["seconds"] = max(3, int(entry.get("seconds", 30)))
+    entry["settings"] = base
+    return entry
+
+
+def display_titles(entries: List[Dict]) -> List[str]:
+    counts: Dict[str, int] = {}
+    for e in entries:
+        counts[e["scene"]] = counts.get(e["scene"], 0) + 1
+    seen: Dict[str, int] = {}
+    out = []
+    for e in entries:
+        title = get(e["scene"]).title
+        if counts[e["scene"]] > 1:
+            seen[e["scene"]] = seen.get(e["scene"], 0) + 1
+            title = f"{title} {seen[e['scene']]}"
+        out.append(title)
+    return out
 
 
 def public_settings(key: str) -> Dict:

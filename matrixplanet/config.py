@@ -61,6 +61,10 @@ class Config:
                 pass
         cfg.playlist = [p for p in cfg.playlist if isinstance(p, dict) and p.get("scene")] \
             or default_playlist()
+        from . import scenes as scene_mod
+        legacy = cfg.scene_settings or {}
+        cfg.playlist = [scene_mod.normalize_entry(dict(p), legacy.get(p.get("scene")))
+                        for p in cfg.playlist]
         return cfg
 
     def save(self) -> None:

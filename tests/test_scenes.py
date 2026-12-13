@@ -13,6 +13,17 @@ class SceneTests(unittest.TestCase):
     def test_unknown_key_falls_back(self):
         self.assertEqual(scenes.get("nope").key, "todo")
 
+    def test_entries(self):
+        a = scenes.make_entry("stock", 30)
+        b = scenes.make_entry("stock", 20)
+        self.assertNotEqual(a["id"], b["id"])
+        self.assertEqual(scenes.display_titles([a, b]), ["行情 1", "行情 2"])
+        self.assertNotEqual(a["settings"], b["settings"])  # independent dicts
+
+    def test_secret_not_persisted(self):
+        entry = scenes.normalize_entry({"scene": "todo", "settings": {"token": "x"}})
+        self.assertNotIn("token", entry["settings"])
+
     def test_plugin_loading(self):
         tmp = Path(__file__).parent / "_plugin_tmp"
         tmp.mkdir(exist_ok=True)

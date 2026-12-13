@@ -22,14 +22,18 @@ def master() -> Image.Image:
     m, r = 72, 200
     d.rounded_rectangle([m, m, S - m, S - m], radius=r, fill=BG, outline=EDGE, width=8)
 
-    # screen: accent bar + two "task" lines
-    d.rounded_rectangle([200, 210, 824, 238], radius=14, fill=ACCENT)
-    d.rounded_rectangle([200, 330, 720, 374], radius=22, fill=WHITE)
-    d.rounded_rectangle([200, 424, 596, 468], radius=22, fill=MUTED)
+    # monitor bezel
+    d.rounded_rectangle([168, 236, 856, 636], radius=44, fill=(22, 26, 36, 255),
+                        outline=EDGE, width=8)
+    # signal line on the screen
+    pts = [(220, 486), (300, 486), (340, 414), (392, 556), (444, 452),
+           (496, 520), (548, 470), (600, 470), (648, 430), (700, 500), (800, 500)]
+    d.line(pts, fill=ACCENT, width=34, joint="curve")
+    d.ellipse([780, 480, 820, 520], fill=ACCENT)
 
-    # check badge
-    d.ellipse([636, 584, 892, 840], fill=ACCENT)
-    d.line([(700, 714), (772, 786), (838, 646)], fill=WHITE, width=46, joint="curve")
+    # stand + base
+    d.polygon([(452, 636), (572, 636), (614, 726), (410, 726)], fill=EDGE)
+    d.rounded_rectangle([330, 726, 694, 784], radius=26, fill=EDGE)
     return img
 
 

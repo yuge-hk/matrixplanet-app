@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=MatrixPlanet
+Comment=MatrixPlanet 3.5" USB secondary screen driver
+Exec=MatrixPlanet
+Icon=matrixplanet
+Terminal=false
+Categories=Utility;
+X-GNOME-Autostart-enabled=false

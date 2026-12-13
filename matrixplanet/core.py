@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
+import os
 import random
+import sys
 import threading
 import time
 from typing import Optional, Tuple
@@ -31,10 +33,17 @@ def _lib():
         return _LIB
     except NameError:
         pass
-    names = [ctypes.util.find_library("usb-1.0"),
-             "/opt/homebrew/lib/libusb-1.0.dylib",
-             "/usr/local/lib/libusb-1.0.dylib",
-             "libusb-1.0.dylib", "libusb-1.0.so.0", "libusb-1.0.so"]
+    names = []
+    if getattr(sys, "frozen", False):
+        base = getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
+        names += [os.path.join(base, n) for n in
+                  ("libusb-1.0.dylib", "libusb-1.0.0.dylib", "libusb-1.0.dll",
+                   "libusb-1.0.so.0", "libusb-1.0.so")]
+    names += [ctypes.util.find_library("usb-1.0"),
+              "/opt/homebrew/lib/libusb-1.0.dylib",
+              "/usr/local/lib/libusb-1.0.dylib",
+              "libusb-1.0.dylib", "libusb-1.0.dll",
+              "libusb-1.0.so.0", "libusb-1.0.so"]
     lib = None
     for n in names:
         if not n:

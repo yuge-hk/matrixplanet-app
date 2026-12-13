@@ -187,7 +187,11 @@ class Worker(QThread):
 
     # -- loop -----------------------------------------------------------
     def run(self) -> None:
-        dev = Device()
+        dev = None
+        try:
+            dev = Device()
+        except Exception as exc:
+            self.status.emit(f"缺少 libusb：{exc}")
         prev = None
         applied_brightness = None
         last_render = 0.0

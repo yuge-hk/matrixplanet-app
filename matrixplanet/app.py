@@ -13,6 +13,11 @@ from .worker import Worker
 
 
 def main() -> int:
+    selftest = "--selftest" in sys.argv
+    if selftest:
+        import os
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
     cfg = Config.load()
     scenes.load_plugins(scenes_dir())
     for key, values in (cfg.scene_settings or {}).items():
@@ -49,19 +54,26 @@ def main() -> int:
     tray.show()
 
     worker.start()
-    if "--show" in sys.argv:
-        window.show()
-    QTimer.singleShot(700, window.maybe_onboard)
+    if selftest:
+        QTimer.singleShot(4000, app.quit)
+    else:
+        if "--show" in sys.argv:
+            window.show()
+        QTimer.singleShot(700, window.maybe_onboard)
 
     def cleanup() -> None:
         worker.stop()
-        try:
-            cfg.save()
-        except Exception:
-            pass
+        if not selftest:
+            try:
+                cfg.save()
+            except Exception:
+                pass
 
     app.aboutToQuit.connect(cleanup)
-    return app.exec()
+    code = app.exec()
+    if selftest:
+        print("SELFTEST OK")
+    return code
 
 
 if __name__ == "__main__":

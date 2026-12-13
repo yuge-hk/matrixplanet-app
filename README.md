@@ -34,6 +34,17 @@ Windows / Linux，通过 libusb 直接驱动 CH552 方案的 320×480 小屏（�
 
 ## 安装
 
+### 预编译版本
+
+到 [Releases](https://github.com/yuge-hk/matrixplanet-app/releases) 下载：
+
+- macOS：解压 `MatrixPlanet.app`；**未签名**，首次右键「打开」或
+  `xattr -dr com.apple.quarantine MatrixPlanet.app`
+- Windows：解压后先用 Zadig 给 `1209:0001` 装 WinUSB 驱动，再运行 exe
+- Linux：解压，装 `libusb-1.0-0`，复制 udev 规则后运行
+
+### 从源码
+
 需要 Python 3.9+。
 
 ```bash

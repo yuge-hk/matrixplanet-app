@@ -157,10 +157,10 @@ _PREVIEW_THREADS = set()
 class ScenePreview(QThread):
     done = Signal(int, QImage)
 
-    def __init__(self, gen, scene, values, now, tasks, synced, error) -> None:
+    def __init__(self, gen, inst, values, now, tasks, synced, error) -> None:
         super().__init__()
         self.gen = gen
-        self.scene = scene
+        self.inst = inst
         self.values = values
         self.now = now
         self.tasks = tasks
@@ -169,9 +169,8 @@ class ScenePreview(QThread):
 
     def run(self) -> None:
         try:
-            inst = type(self.scene)()          # fresh state, no shared cache
             ctx = scenes.SceneContext(self.now, self.tasks, self.synced, self.error, self.values)
-            img = inst.render(ctx)
+            img = self.inst.render(ctx)
             self.done.emit(self.gen, to_qimage(img))
         except Exception:
             pass
@@ -193,6 +192,8 @@ class SceneSettingsDialog(QDialog):
         self._thread = None
         self._pending = False
         self._closing = False
+        self._last_key = None
+        self._inst = type(scene)()
 
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 18, 20, 16)
@@ -226,7 +227,8 @@ class SceneSettingsDialog(QDialog):
                 w = QLineEdit(str(val or ""))
                 if kind == "password":
                     w.setEchoMode(QLineEdit.Password)
-                w.textChanged.connect(self._schedule)
+                else:
+                    w.textChanged.connect(self._schedule)
             self._editors[key] = w
             form.addRow(f.get("label", key), w)
             if f.get("help"):
@@ -242,9 +244,9 @@ class SceneSettingsDialog(QDialog):
         body.addWidget(scroll, 1)
 
         right = QVBoxLayout()
-        cap = QLabel("预览（未保存）")
-        cap.setProperty("role", "muted")
-        right.addWidget(cap)
+        self.cap = QLabel("预览（未保存）")
+        self.cap.setProperty("role", "muted")
+        right.addWidget(self.cap)
         self.preview = Preview()
         self.preview.setFixedSize(420, 280)
         right.addWidget(self.preview)
@@ -285,7 +287,7 @@ class SceneSettingsDialog(QDialog):
 
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
-        self._timer.setInterval(400)
+        self._timer.setInterval(600)
         self._timer.timeout.connect(self._render)
         QTimer.singleShot(80, self._render)
 
@@ -315,9 +317,15 @@ class SceneSettingsDialog(QDialog):
         if self._thread is not None and self._thread.isRunning():
             self._pending = True
             return
+        values = self._values()
+        key = repr(sorted(values.items()))
+        if key == self._last_key:
+            return
+        self._last_key = key
         self._gen += 1
+        self.cap.setText("预览（更新中…）")
         tasks, synced, error = self.window.worker.scene_context()
-        t = ScenePreview(self._gen, self.scene, self._values(), datetime.now(),
+        t = ScenePreview(self._gen, self._inst, values, datetime.now(),
                          tasks, synced, error)
         t.done.connect(self._on_preview)
         t.finished.connect(self._on_finished)
@@ -328,11 +336,13 @@ class SceneSettingsDialog(QDialog):
     def _on_preview(self, gen: int, img: QImage) -> None:
         if gen == self._gen and not self._closing:
             self.preview.set_image(img)
+            self.cap.setText("预览（未保存）")
 
     def _on_finished(self) -> None:
         t = self._thread
         _PREVIEW_THREADS.discard(t)
         self._thread = None
+        self.cap.setText("预览（未保存）")
         if self._pending and not self._closing:
             self._pending = False
             self._render()

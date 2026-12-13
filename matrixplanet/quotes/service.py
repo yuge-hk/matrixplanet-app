@@ -8,6 +8,17 @@ from . import binance, tencent
 from .base import Quote, QuoteError, normalize
 
 
+_SERVICES = {}
+
+
+def get_service(proxy: str = "", ttl: float = 15.0) -> "QuoteService":
+    """Shared instances so worker and preview reuse the same cache."""
+    key = (proxy.strip(), float(ttl))
+    if key not in _SERVICES:
+        _SERVICES[key] = QuoteService(key[0], key[1])
+    return _SERVICES[key]
+
+
 class QuoteService:
     def __init__(self, proxy: str = "", ttl: float = 15.0) -> None:
         self.proxy = proxy.strip()
@@ -65,3 +76,4 @@ class QuoteService:
         pages = max(1, (len(ordered) + size - 1) // size)
         start = (index % pages) * size
         return ordered[start:start + size], pages, errors
+

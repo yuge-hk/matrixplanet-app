@@ -28,7 +28,7 @@ from typing import Dict, List, Optional, Type
 
 from PIL import Image, ImageDraw, ImageFont
 
-from .quotes import QuoteService
+from .quotes.service import get_service
 from .todoist import Task
 
 W, H = 480, 320
@@ -317,13 +317,8 @@ class StockScene(Scene):
          "min": 3, "max": 60, "suffix": "秒"},
     ]
 
-    def __init__(self) -> None:
-        self._svc = None
-
     def _service(self, proxy: str, ttl: int):
-        if self._svc is None or self._svc.proxy != proxy or self._svc.ttl != ttl:
-            self._svc = QuoteService(proxy=proxy, ttl=ttl)
-        return self._svc
+        return get_service(proxy, ttl)
 
     @staticmethod
     def _symbols(text) -> list:

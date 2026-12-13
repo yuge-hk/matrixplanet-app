@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "matrixplanet"
+version = "0.1.0"
+description = "MatrixPlanet 3.5 寸 USB 副屏的 Todoist 显示程序"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "PySide6>=6.5",
+    "Pillow>=10",
+]
+
+[project.scripts]
+matrixplanet = "matrixplanet.app:main"
+
+[tool.setuptools.packages.find]
+include = ["matrixplanet*"]

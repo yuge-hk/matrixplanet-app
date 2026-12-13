@@ -1,0 +1,31 @@
+import unittest
+
+from matrixplanet import core, scenes
+from matrixplanet.todoist import Task
+
+
+class FrameTests(unittest.TestCase):
+    def test_buffer_size(self):
+        img = scenes.render_clock()
+        self.assertEqual(img.size, (480, 320))
+        self.assertEqual(core.to_buffer(img).size, (320, 480))
+
+    def test_diff_detects_change(self):
+        a = scenes.render_todo([Task("A", "项目", "今天", 1)], "同步")
+        b = scenes.render_todo([Task("B", "项目", "今天", 1)], "同步")
+        box = core.diff_box(core.to_buffer(a), core.to_buffer(b))
+        self.assertIsNotNone(box)
+        x, y, w, h = box
+        self.assertGreater(w * h, 0)
+        self.assertLessEqual(w * h, 320 * 480)
+
+    def test_no_change(self):
+        a = scenes.render_todo([Task("A", "项目", "今天", 1)], "同步")
+        self.assertIsNone(core.diff_box(core.to_buffer(a), core.to_buffer(a)))
+
+    def test_frame_bytes(self):
+        self.assertEqual(len(core.to565(scenes.render_clock())), 320 * 480 * 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

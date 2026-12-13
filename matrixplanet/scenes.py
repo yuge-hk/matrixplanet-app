@@ -59,6 +59,16 @@ def canvas() -> Image.Image:
     return Image.new("RGB", (W, H), BG)
 
 
+def dim(img: Image.Image, percent: int) -> Image.Image:
+    """Software brightness: scale RGB values (the panel ignores DIM0)."""
+    pct = max(0, min(100, int(percent)))
+    if pct >= 100:
+        return img
+    f = pct / 100.0
+    lut = [int(i * f) for i in range(256)] * 3
+    return img.point(lut)
+
+
 def header(d: ImageDraw.ImageDraw, title: str, right: str) -> None:
     d.rectangle([0, 0, W - 1, 4], fill=ACCENT)
     d.text((16, 12), title, font=font(22), fill=FG)

@@ -56,7 +56,9 @@ class Worker(QThread):
         self._force = True
 
     def set_brightness(self, value: int) -> None:
-        self.brightness = value
+        if value != self.brightness:
+            self.brightness = value
+            self._force = True
 
     def set_token(self, token: str) -> None:
         if token != self.token:
@@ -161,9 +163,10 @@ class Worker(QThread):
 
             now = time.time()
             try:
-                if applied_brightness != self.brightness:
-                    dev.brightness(self.brightness)
-                    applied_brightness = self.brightness
+                if not applied_brightness:
+                    # pin the hardware backlight to max; dimming is done in software
+                    dev.brightness(100)
+                    applied_brightness = True
 
                 if now - last_beat >= 1.0:
                     dev.heartbeat()
@@ -182,7 +185,7 @@ class Worker(QThread):
 
                 if self._force or now - last_render >= scene.interval:
                     ctx = scenes.SceneContext(datetime.now(), self._tasks, self._synced, self._todo_error)
-                    img = scene.render(ctx)
+                    img = scenes.dim(scene.render(ctx), self.brightness)
                     prev = present(dev, prev, to_buffer(img))
                     self.frame.emit(to_qimage(img))
                     last_render = now

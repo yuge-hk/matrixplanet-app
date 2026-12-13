@@ -16,8 +16,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
-            name: macos-arm64
           - os: macos-15-intel
             name: macos-x64
           - os: windows-latest
@@ -75,6 +73,37 @@ jobs:
         with:
           name: MatrixPlanet-${{ matrix.name }}
           path: MatrixPlanet-*
+
+
+  macos-arm64:
+    name: macos-arm64 (best effort)
+    runs-on: macos-26
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install . pyinstaller
+      - name: selftest
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m matrixplanet --selftest
+      - name: build
+        run: pyinstaller packaging/MatrixPlanet.spec --noconfirm --distpath dist --workpath build
+      - name: package
+        run: |
+          mkdir -p pkg
+          cp -R dist/MatrixPlanet.app pkg/
+          cp packaging/README-macos.txt pkg/
+          ditto -c -k --sequesterRsrc pkg "MatrixPlanet-macos-arm64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MatrixPlanet-macos-arm64
+          path: MatrixPlanet-macos-arm64.zip
 
   release:
     needs: build

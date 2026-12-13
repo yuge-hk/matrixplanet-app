@@ -92,6 +92,10 @@ class Worker(QThread):
             self._scene_start = time.time()
             self._force = True
 
+    def scene_context(self):
+        """(tasks, synced, error) for previews."""
+        return list(self._tasks), self._synced, self._todo_error
+
     def snapshot(self):
         """(scene title, remaining seconds) for the header."""
         try:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -9,7 +10,7 @@ from PIL import Image, ImageDraw, ImageFont
 from PySide6.QtCore import QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (QAction, QActionGroup, QColor, QIcon, QImage, QKeySequence,
                            QPainter, QPixmap, QShortcut)
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QFormLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QFormLayout, QFrame, QScrollArea,
                                QHBoxLayout, QLabel, QLineEdit, QListWidget, QMenu,
                                QPushButton, QSlider, QSpinBox, QStyle,
                                QStyledItemDelegate, QSystemTrayIcon, QTabWidget,
@@ -18,7 +19,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
 from . import __version__, autostart, scenes, secrets_store
 from .config import Config
 from .todoist import TodoistClient
-from .worker import Worker
+from .worker import Worker, to_qimage
 
 ASSETS = Path(__file__).parent / "assets"
 ACCENT = "#e44332"
@@ -150,8 +151,34 @@ class TokenTester(QThread):
             self.done.emit(False, str(exc)[:120])
 
 
+_PREVIEW_THREADS = set()
+
+
+class ScenePreview(QThread):
+    done = Signal(int, QImage)
+
+    def __init__(self, gen, scene, values, now, tasks, synced, error) -> None:
+        super().__init__()
+        self.gen = gen
+        self.scene = scene
+        self.values = values
+        self.now = now
+        self.tasks = tasks
+        self.synced = synced
+        self.error = error
+
+    def run(self) -> None:
+        try:
+            inst = type(self.scene)()          # fresh state, no shared cache
+            ctx = scenes.SceneContext(self.now, self.tasks, self.synced, self.error, self.values)
+            img = inst.render(ctx)
+            self.done.emit(self.gen, to_qimage(img))
+        except Exception:
+            pass
+
+
 class SceneSettingsDialog(QDialog):
-    """Auto-generated form from ``Scene.settings``."""
+    """Auto-generated form from ``Scene.settings`` with a live preview."""
 
     def __init__(self, window: "SettingsWindow", scene, values: Dict) -> None:
         super().__init__(window)
@@ -159,36 +186,47 @@ class SceneSettingsDialog(QDialog):
         self.scene = scene
         self.setWindowTitle(f"{scene.title} · 画面设置")
         self.setWindowIcon(app_icon())
-        self.setMinimumWidth(460)
+        self.resize(900, 520)
         self._tester = None
         self._editors = {}
+        self._gen = 0
+        self._thread = None
+        self._pending = False
+        self._closing = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 18, 20, 16)
-        form = QFormLayout()
-        form.setSpacing(10)
+        body = QHBoxLayout()
+        body.setSpacing(18)
 
+        form_holder = QWidget()
+        form = QFormLayout(form_holder)
+        form.setSpacing(10)
         for f in scene.settings:
             key, kind = f["key"], f.get("type", "text")
             val = values.get(key, f.get("default"))
             if kind == "bool":
                 w = QCheckBox()
                 w.setChecked(bool(val))
+                w.toggled.connect(self._schedule)
             elif kind == "choice":
                 w = QComboBox()
                 for value, label in f.get("choices", []):
                     w.addItem(label, value)
                 idx = w.findData(val or f.get("default"))
                 w.setCurrentIndex(idx if idx >= 0 else 0)
+                w.currentIndexChanged.connect(self._schedule)
             elif kind == "int":
                 w = QSpinBox()
                 w.setRange(int(f.get("min", 0)), int(f.get("max", 9999)))
                 w.setSuffix(f.get("suffix", ""))
                 w.setValue(int(val or 0))
+                w.valueChanged.connect(self._schedule)
             else:
                 w = QLineEdit(str(val or ""))
                 if kind == "password":
                     w.setEchoMode(QLineEdit.Password)
+                w.textChanged.connect(self._schedule)
             self._editors[key] = w
             form.addRow(f.get("label", key), w)
             if f.get("help"):
@@ -197,7 +235,27 @@ class SceneSettingsDialog(QDialog):
                 hint.setWordWrap(True)
                 form.addRow("", hint)
 
-        root.addLayout(form)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidget(form_holder)
+        body.addWidget(scroll, 1)
+
+        right = QVBoxLayout()
+        cap = QLabel("预览（未保存）")
+        cap.setProperty("role", "muted")
+        right.addWidget(cap)
+        self.preview = Preview()
+        self.preview.setFixedSize(420, 280)
+        right.addWidget(self.preview)
+        if scene.key == "todo":
+            note = QLabel("预览使用最近一次同步的数据")
+            note.setProperty("role", "muted")
+            note.setWordWrap(True)
+            right.addWidget(note)
+        right.addStretch(1)
+        body.addLayout(right)
+        root.addLayout(body, 1)
 
         if scene.key == "todo":
             row = QHBoxLayout()
@@ -225,6 +283,12 @@ class SceneSettingsDialog(QDialog):
         btns.addWidget(ok)
         root.addLayout(btns)
 
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(400)
+        self._timer.timeout.connect(self._render)
+        QTimer.singleShot(80, self._render)
+
     def _values(self) -> Dict:
         out = {}
         for f in self.scene.settings:
@@ -240,6 +304,40 @@ class SceneSettingsDialog(QDialog):
                 out[key] = w.text().strip()
         return out
 
+    # -- preview -------------------------------------------------------
+    def _schedule(self, *_) -> None:
+        if not self._closing:
+            self._timer.start()
+
+    def _render(self) -> None:
+        if self._closing:
+            return
+        if self._thread is not None and self._thread.isRunning():
+            self._pending = True
+            return
+        self._gen += 1
+        tasks, synced, error = self.window.worker.scene_context()
+        t = ScenePreview(self._gen, self.scene, self._values(), datetime.now(),
+                         tasks, synced, error)
+        t.done.connect(self._on_preview)
+        t.finished.connect(self._on_finished)
+        _PREVIEW_THREADS.add(t)
+        self._thread = t
+        t.start()
+
+    def _on_preview(self, gen: int, img: QImage) -> None:
+        if gen == self._gen and not self._closing:
+            self.preview.set_image(img)
+
+    def _on_finished(self) -> None:
+        t = self._thread
+        _PREVIEW_THREADS.discard(t)
+        self._thread = None
+        if self._pending and not self._closing:
+            self._pending = False
+            self._render()
+
+    # -- token test ----------------------------------------------------
     def _test(self) -> None:
         token = self._editors.get("token")
         value = token.text().strip() if token else ""
@@ -258,8 +356,13 @@ class SceneSettingsDialog(QDialog):
         self.test_hint.setText(("✓ " if ok else "✕ ") + msg)
 
     def _accept(self) -> None:
+        self._closing = True
         self.window.apply_scene_settings(self.scene.key, self._values())
         self.accept()
+
+    def reject(self) -> None:
+        self._closing = True
+        super().reject()
 
 
 class SettingsWindow(QWidget):

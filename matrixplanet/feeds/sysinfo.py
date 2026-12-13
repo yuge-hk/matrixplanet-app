@@ -4,9 +4,14 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import sys
 import subprocess
 import time
 from typing import Dict, Optional
+
+
+IS_MAC = sys.platform == "darwin"
+IS_WIN = os.name == "nt"
 
 
 def _run(cmd: str) -> str:
@@ -29,9 +34,10 @@ class SysInfo:
         now = time.time()
         if self._cpu is not None and now - self._cpu_t < 2.0:
             return self._cpu
-        if os.name == "nt":
-            value = 0.0
-        elif os.uname().sysname == "Darwin":
+        if IS_WIN:
+            m = re.search(r"LoadPercentage=(\d+)", _run("wmic cpu get loadpercentage /value"))
+            value = float(m.group(1)) if m else 0.0
+        elif IS_MAC:
             m = re.search(r"([\d.]+)% user,\s*([\d.]+)% sys", _run("top -l 1 -n 0"))
             value = float(m.group(1)) + float(m.group(2)) if m else 0.0
         else:
@@ -56,9 +62,13 @@ class SysInfo:
 
     # -- memory --------------------------------------------------------
     def mem(self) -> float:
-        if os.name == "nt":
-            return 0.0
-        if os.uname().sysname == "Darwin":
+        if IS_WIN:
+            out = _run("wmic OS get FreePhysicalMemory,TotalVisibleMemorySize /value")
+            vals = dict(re.findall(r"(\w+)=(\d+)", out))
+            total = int(vals.get("TotalVisibleMemorySize", 0))
+            free = int(vals.get("FreePhysicalMemory", 0))
+            return 100.0 * (total - free) / total if total else 0.0
+        if IS_MAC:
             total = int(_run("sysctl -n hw.memsize").strip() or 0)
             page = int(re.search(r"page size of (\d+)", _run("vm_stat")).group(1))
             vals = {}
@@ -84,7 +94,14 @@ class SysInfo:
     # -- network -------------------------------------------------------
     def _net_bytes(self):
         down = up = 0
-        if os.uname().sysname == "Darwin":
+        if IS_WIN:
+            for line in _run("netstat -e").splitlines():
+                f = line.split()
+                if len(f) >= 3 and f[0].lower() == "bytes":
+                    down, up = int(f[1]), int(f[2])
+                    break
+            return down, up
+        if IS_MAC:
             for line in _run("netstat -ibn").splitlines()[1:]:
                 f = line.split()
                 if len(f) < 10 or not f[2].startswith("<Link") or f[0].startswith("lo"):
@@ -123,7 +140,13 @@ class SysInfo:
 
     def uptime(self) -> str:
         try:
-            if os.uname().sysname == "Darwin":
+            if IS_WIN:
+                m = re.search(r"(\d{14})", _run("wmic os get lastbootuptime /value"))
+                if not m:
+                    return "--"
+                boot = time.mktime(time.strptime(m.group(1), "%Y%m%d%H%M%S"))
+                secs = max(0, int(time.time() - boot))
+            elif IS_MAC:
                 m = re.search(r"sec = (\d+)", _run("sysctl -n kern.boottime"))
                 secs = int(m.group(1)) if m else 0
                 secs = max(0, int(time.time()) - secs)

@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import os
 import subprocess
+import sys
 import tempfile
 import urllib.request
 from dataclasses import dataclass
@@ -123,6 +124,6 @@ def _download(url: str) -> Optional[str]:
 
 
 def now_playing() -> Optional[NowPlaying]:
-    if os.uname().sysname != "Darwin":
+    if sys.platform != "darwin":
         return None
     return _spotify() or _music()

@@ -738,7 +738,7 @@ class StatsScene(Scene):
 
         d.text((16, 226), f"↓ {human_bytes(s['down'])}/s", font=font(26), fill=GREEN)
         d.text((252, 226), f"↑ {human_bytes(s['up'])}/s", font=font(26), fill=BLUE)
-        osname = "macOS" if os.uname().sysname == "Darwin" else "Linux"
+        osname = "macOS" if sys.platform == "darwin" else ("Windows" if os.name == "nt" else "Linux")
         footer(d, f"{osname} · {s['cores']} cores", "1s")
         return img
 

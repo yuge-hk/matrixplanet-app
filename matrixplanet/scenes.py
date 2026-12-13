@@ -268,22 +268,53 @@ class ClockScene(Scene):
     def render(self, ctx: SceneContext) -> Image.Image:
         return render_clock(ctx.now)
 
+
+def _mix(c, f):
+    return tuple(int(v * f) for v in c)
+
+
+def _sparkline(d, box, values, color, fill=True):
+    x0, y0, x1, y1 = box
+    if len(values) < 2:
+        d.line([x0, (y0 + y1) // 2, x1, (y0 + y1) // 2], fill=(40, 43, 54))
+        return
+    lo, hi = min(values), max(values)
+    span = max(1e-9, hi - lo)
+    pts = [(x0 + (x1 - x0) * i / (len(values) - 1),
+            y1 - (y1 - y0) * (v - lo) / span) for i, v in enumerate(values)]
+    if fill:
+        d.polygon(pts + [(x1, y1), (x0, y1)], fill=_mix(color, 0.18))
+    for i in range(len(pts) - 1):
+        d.line([pts[i], pts[i + 1]], fill=color, width=2)
+    d.ellipse([pts[-1][0] - 3, pts[-1][1] - 3, pts[-1][0] + 3, pts[-1][1] + 3], fill=color)
+
+
 @register
 class StockScene(Scene):
     key = "stock"
     title = "行情"
     interval = 1.0
     settings = [
+        {"key": "layout", "label": "样式", "type": "choice", "default": "list",
+         "choices": [["list", "列表"], ["focus", "聚焦"], ["cards", "卡片"],
+                     ["table", "表格"], ["indices", "指数"], ["spark", "列表+走势"]]},
+        {"key": "rows", "label": "行数", "type": "int", "default": 4,
+         "min": 4, "max": 6, "suffix": "行"},
+        {"key": "colors", "label": "颜色", "type": "choice", "default": "red_up",
+         "choices": [["red_up", "红涨绿跌"], ["green_up", "绿涨红跌"], ["mono", "单色"]]},
+        {"key": "chart", "label": "列表底部走势", "type": "bool", "default": True},
         {"key": "watchlist", "label": "自选代码", "type": "text",
          "default": "sh600519, hk00700, usAAPL, crypto:BTC",
-         "help": "A股 sh600519 / 港股 hk00700 / 美股 usAAPL / 加密 crypto:BTC，逗号分隔"},
+         "help": "A股 sh600519 / 港股 hk00700 / 美股 usAAPL / 加密 crypto:BTC"},
+        {"key": "indices", "label": "指数列表", "type": "text",
+         "default": "sh000001, sz399001, sz399006, hkHSI, usIXIC, crypto:BTC",
+         "help": "仅“指数”样式使用"},
         {"key": "proxy", "label": "Binance 代理", "type": "text", "default": "",
-         "help": "如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080（留空直连）"},
+         "help": "如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080"},
         {"key": "refresh", "label": "行情刷新", "type": "int", "default": 15,
          "min": 5, "max": 300, "suffix": "秒"},
         {"key": "page_seconds", "label": "翻页间隔", "type": "int", "default": 8,
          "min": 3, "max": 60, "suffix": "秒"},
-        {"key": "red_up", "label": "红涨绿跌", "type": "bool", "default": True},
     ]
 
     def __init__(self) -> None:
@@ -294,51 +325,66 @@ class StockScene(Scene):
             self._svc = QuoteService(proxy=proxy, ttl=ttl)
         return self._svc
 
+    @staticmethod
+    def _symbols(text) -> list:
+        return [x for x in re.split(r"[,，\s]+", str(text or "")) if x]
+
+    @staticmethod
+    def _colors(st):
+        mode = st.get("colors", "red_up")
+        if mode == "green_up":
+            return GREEN, RED
+        if mode == "mono":
+            return FG, FG
+        return RED, GREEN
+
     def render(self, ctx: SceneContext) -> Image.Image:
         st = ctx.settings
-        watch = [x for x in re.split(r"[,，\s]+", str(st.get("watchlist", ""))) if x]
+        layout = st.get("layout", "list")
+        colors = self._colors(st)
         proxy = str(st.get("proxy", "")).strip()
         ttl = max(5, int(st.get("refresh", 15)))
         page_secs = max(3, int(st.get("page_seconds", 8)))
-        red_up = bool(st.get("red_up", True))
-        up_color = RED if red_up else GREEN
-        down_color = GREEN if red_up else RED
+        rows_n = max(4, min(6, int(st.get("rows", 4))))
+
+        watch = self._symbols(st.get("indices" if layout == "indices" else "watchlist"))
+        size = 6 if layout == "indices" else (1 if layout == "focus" else
+                                             (4 if layout in ("cards", "spark") else rows_n))
 
         img = canvas()
         d = ImageDraw.Draw(img)
-
         page = int(time.time() / page_secs)
-        rows, pages, errors = [], 1, []
+        quotes, pages, errors = [], 1, []
+        svc = self._service(proxy, ttl)
         if watch:
             try:
-                rows, pages, errors = self._service(proxy, ttl).page(watch, page, 4)
+                quotes, pages, errors = svc.page(watch, page, size)
             except Exception as exc:
                 errors = [str(exc)]
 
         header(d, "MARKET", f"{page % pages + 1}/{pages}")
 
         if not watch:
-            d.text((24, 120), "还没有自选", font=font(26), fill=MUTED)
-            d.text((24, 160), "右键 → 画面设置，填入代码", font=font(18), fill=DIM)
-        elif not rows:
-            d.text((24, 120), "行情加载中…" if not errors else "行情获取失败",
+            d.text((24, 116), "还没有自选", font=font(26), fill=MUTED)
+            d.text((24, 156), "右键 → 画面设置，填入代码", font=font(18), fill=DIM)
+        elif not quotes:
+            d.text((24, 116), "行情加载中…" if not errors else "行情获取失败",
                    font=font(24), fill=MUTED if not errors else RED)
             if errors:
-                d.text((24, 156), ellipsize(d, errors[0], W - 48, font(15)),
+                d.text((24, 154), ellipsize(d, errors[0], W - 48, font(15)),
                        font=font(15), fill=DIM)
+        elif layout == "focus":
+            self._render_focus(d, quotes[0], colors, svc)
+        elif layout == "cards":
+            self._render_cards(d, quotes, colors)
+        elif layout == "table":
+            self._render_table(d, quotes, colors)
+        elif layout == "indices":
+            self._render_indices(d, quotes, colors)
+        elif layout == "spark":
+            self._render_spark(d, quotes, colors, svc)
         else:
-            y = 58
-            for q in rows:
-                color = up_color if q.pct >= 0 else down_color
-                d.text((16, y), ellipsize(d, q.name, 210, font(21)), font=font(21), fill=FG)
-                d.text((16, y + 25), q.symbol.replace("crypto:", ""), font=font(13), fill=DIM)
-                price = f"{q.price:,.2f}"
-                d.text((464 - d.textlength(price, font=font(22)), y), price,
-                       font=font(22), fill=FG)
-                pct = f"{q.pct:+.2f}%"
-                d.text((464 - d.textlength(pct, font=font(15)), y + 26), pct,
-                       font=font(15), fill=color)
-                y += 52
+            self._render_list(d, quotes, colors, bool(st.get("chart", True)), svc)
 
         foot = "延时行情 · 仅供参考"
         if errors:
@@ -346,3 +392,105 @@ class StockScene(Scene):
         footer(d, foot, f"{len(watch)} 个 · {ttl}s")
         return img
 
+    # -- layouts -------------------------------------------------------
+    def _row(self, d, q, y, up, down, spark=None):
+        color = up if q.pct >= 0 else down
+        d.text((16, y), ellipsize(d, q.name, 200, font(20)), font=font(20), fill=FG)
+        d.text((16, y + 24), q.symbol.replace("crypto:", ""), font=font(12), fill=DIM)
+        if spark:
+            _sparkline(d, (150, y + 6, 300, y + 30), spark, color)
+        price = f"{q.price:,.2f}"
+        d.text((464 - d.textlength(price, font=font(21)), y), price, font=font(21), fill=FG)
+        pct = f"{q.pct:+.2f}%"
+        d.text((464 - d.textlength(pct, font=font(14)), y + 25), pct, font=font(14), fill=color)
+
+    def _render_list(self, d, quotes, colors, chart, svc):
+        up, down = colors
+        n = len(quotes)
+        row_h = 38 if (chart and n <= 4) else 46
+        y = 58
+        for q in quotes:
+            color = up if q.pct >= 0 else down
+            d.text((16, y), ellipsize(d, q.name, 210, font(19)), font=font(19), fill=FG)
+            d.text((16, y + 22), q.symbol.replace("crypto:", ""), font=font(12), fill=DIM)
+            price = f"{q.price:,.2f}"
+            d.text((464 - d.textlength(price, font=font(20)), y), price, font=font(20), fill=FG)
+            pct = f"{q.pct:+.2f}%"
+            d.text((464 - d.textlength(pct, font=font(14)), y + 24), pct, font=font(14), fill=color)
+            y += row_h
+
+        if chart and quotes and y + 44 < H - 34:
+            q = quotes[0]
+            color = up if q.pct >= 0 else down
+            box = (16, y + 6, 464, H - 44)
+            _sparkline(d, box, svc.spark(q.symbol), color)
+            d.text((20, box[1]), f"{q.name} 日内", font=font(13), fill=DIM)
+
+    def _render_focus(self, d, q, colors, svc):
+        up, down = colors
+        color = up if q.pct >= 0 else down
+        d.text((16, 50), ellipsize(d, q.name, 300, font(26)), font=font(26), fill=FG)
+        d.text((16, 84), q.symbol.replace("crypto:", ""), font=font(15), fill=DIM)
+        price = f"{q.price:,.2f}"
+        d.text((14, 104), price, font=font(66), fill=FG)
+        arrow = "▲" if q.pct >= 0 else "▼"
+        d.text((18, 180), f"{arrow} {q.change:+.2f}   {q.pct:+.2f}%", font=font(24), fill=color)
+        vals = svc.spark(q.symbol)
+        _sparkline(d, (16, 224, 464, 278), vals, color)
+
+    def _render_cards(self, d, quotes, colors):
+        up, down = colors
+        w, h = 220, 104
+        spots = [(16, 54), (244, 54), (16, 168), (244, 168)]
+        for q, (x, y) in zip(quotes, spots):
+            color = up if q.pct >= 0 else down
+            d.rounded_rectangle([x, y, x + w, y + h], radius=10, fill=(18, 20, 28),
+                                outline=(32, 35, 46))
+            d.rounded_rectangle([x, y, x + 5, y + h], radius=2, fill=color)
+            d.text((x + 16, y + 12), ellipsize(d, q.name, w - 32, font(17)), font=font(17), fill=FG)
+            d.text((x + 16, y + 36), q.symbol.replace("crypto:", ""), font=font(11), fill=DIM)
+            price = f"{q.price:,.2f}"
+            d.text((x + 16, y + 56), price, font=font(23), fill=FG)
+            pct = f"{q.pct:+.2f}%"
+            tw = d.textlength(pct, font=font(15))
+            d.text((x + w - 14 - tw, y + 78), pct, font=font(15), fill=color)
+
+    def _render_table(self, d, quotes, colors):
+        up, down = colors
+        x_price, x_pct = 356, 464
+        d.text((16, 44), "代码", font=font(12), fill=DIM)
+        d.text((96, 44), "名称", font=font(12), fill=DIM)
+        d.text((x_price - d.textlength("现价", font=font(12)), 44), "现价",
+               font=font(12), fill=DIM)
+        d.text((x_pct - d.textlength("涨跌", font=font(12)), 44), "涨跌",
+               font=font(12), fill=DIM)
+        n = len(quotes)
+        row_h = min(44, (H - 34 - 66) // max(1, n))
+        y = 66
+        for q in quotes:
+            color = up if q.pct >= 0 else down
+            d.text((16, y), q.symbol.replace("crypto:", ""), font=font(13), fill=MUTED)
+            d.text((96, y), ellipsize(d, q.name, 200, font(16)), font=font(16), fill=FG)
+            price = f"{q.price:,.2f}"
+            d.text((x_price - d.textlength(price, font=font(17)), y), price,
+                   font=font(17), fill=FG)
+            pct = f"{q.pct:+.2f}%"
+            d.text((x_pct - d.textlength(pct, font=font(15)), y), pct,
+                   font=font(15), fill=color)
+            y += row_h
+
+    def _render_indices(self, d, quotes, colors):
+        up, down = colors
+        spots = [(16, 54), (244, 54), (16, 132), (244, 132), (16, 210), (244, 210)]
+        for q, (x, y) in zip(quotes, spots):
+            color = up if q.pct >= 0 else down
+            d.text((x, y), ellipsize(d, q.name, 200, font(16)), font=font(16), fill=MUTED)
+            d.text((x, y + 22), f"{q.price:,.2f}", font=font(26), fill=FG)
+            d.text((x, y + 54), f"{q.pct:+.2f}%", font=font(15), fill=color)
+
+    def _render_spark(self, d, quotes, colors, svc):
+        up, down = colors
+        y = 56
+        for q in quotes:
+            self._row(d, q, y, up, down, spark=svc.spark(q.symbol))
+            y += 52

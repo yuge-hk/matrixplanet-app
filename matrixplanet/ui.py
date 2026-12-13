@@ -9,7 +9,7 @@ from PIL import Image, ImageDraw, ImageFont
 from PySide6.QtCore import QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (QAction, QActionGroup, QColor, QIcon, QImage, QKeySequence,
                            QPainter, QPixmap, QShortcut)
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QFormLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QFormLayout,
                                QHBoxLayout, QLabel, QLineEdit, QListWidget, QMenu,
                                QPushButton, QSlider, QSpinBox, QStyle,
                                QStyledItemDelegate, QSystemTrayIcon, QTabWidget,
@@ -174,6 +174,12 @@ class SceneSettingsDialog(QDialog):
             if kind == "bool":
                 w = QCheckBox()
                 w.setChecked(bool(val))
+            elif kind == "choice":
+                w = QComboBox()
+                for value, label in f.get("choices", []):
+                    w.addItem(label, value)
+                idx = w.findData(val or f.get("default"))
+                w.setCurrentIndex(idx if idx >= 0 else 0)
             elif kind == "int":
                 w = QSpinBox()
                 w.setRange(int(f.get("min", 0)), int(f.get("max", 9999)))
@@ -224,7 +230,14 @@ class SceneSettingsDialog(QDialog):
         for f in self.scene.settings:
             key, kind = f["key"], f.get("type", "text")
             w = self._editors[key]
-            out[key] = w.isChecked() if kind == "bool" else (w.value() if kind == "int" else w.text().strip())
+            if kind == "bool":
+                out[key] = w.isChecked()
+            elif kind == "int":
+                out[key] = w.value()
+            elif kind == "choice":
+                out[key] = w.currentData()
+            else:
+                out[key] = w.text().strip()
         return out
 
     def _test(self) -> None:

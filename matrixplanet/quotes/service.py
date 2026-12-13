@@ -13,6 +13,7 @@ class QuoteService:
         self.proxy = proxy.strip()
         self.ttl = ttl
         self._cache: Dict[str, Quote] = {}
+        self._spark: Dict[str, tuple] = {}   # symbol -> (ts, values)
         self._errors: List[str] = []
 
     def get(self, symbols: List[str]) -> Tuple[Dict[str, Quote], List[str]]:
@@ -37,6 +38,26 @@ class QuoteService:
 
         self._errors = errors
         return {s: self._cache[s] for s in norm if s in self._cache}, errors
+
+    def spark(self, symbol: str, ttl: float = 60.0) -> List[float]:
+        """Intraday series for one symbol, cached; stale data beats nothing."""
+        sym = normalize(symbol)
+        now = time.time()
+        hit = self._spark.get(sym)
+        if hit and now - hit[0] < ttl:
+            return hit[1]
+        values: List[float] = []
+        try:
+            if sym.startswith("crypto:"):
+                values = binance.klines(sym.split(":", 1)[1], proxy=self.proxy)
+            else:
+                values = tencent.minute(sym)
+        except Exception:
+            values = []
+        if not values and hit:
+            return hit[1]
+        self._spark[sym] = (now, values)
+        return values
 
     def page(self, symbols: List[str], index: int, size: int = 4):
         quotes, errors = self.get(symbols)

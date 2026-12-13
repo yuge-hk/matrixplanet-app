@@ -13,6 +13,7 @@ class QuoteTests(unittest.TestCase):
         self.assertEqual(normalize("AAPL"), "usAAPL")
         self.assertEqual(normalize("btc"), "crypto:BTC")
         self.assertEqual(normalize("crypto:eth"), "crypto:ETH")
+        self.assertEqual(normalize("hkHSI"), "hkHSI")
 
     def test_tencent_parse(self):
         f = ["1", "贵州茅台", "600519", "1542.00", "1525.52", "1538.68"] + ["0"] * 24 \

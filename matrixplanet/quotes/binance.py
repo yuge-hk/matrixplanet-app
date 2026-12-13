@@ -60,3 +60,16 @@ def fetch(bases: List[str], proxy: str = "", timeout: float = 5.0) -> Dict[str, 
     if not data:
         raise QuoteError("Binance 返回为空")
     return data
+
+
+def klines(base: str, proxy: str = "", limit: int = 48, timeout: float = 4.0) -> list:
+    """Recent closes (5m candles) for sparklines."""
+    url = (f"https://api.binance.com/api/v3/klines?symbol={pair(base)}"
+           f"&interval=5m&limit={limit}")
+    raw = http.get(url, proxy=proxy, timeout=timeout,
+                   headers={"User-Agent": "MatrixPlanet/0.1"})
+    try:
+        items = json.loads(raw.decode("utf-8"))
+        return [float(x[4]) for x in items]
+    except Exception:
+        return []

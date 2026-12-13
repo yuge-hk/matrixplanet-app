@@ -27,8 +27,12 @@ def normalize(symbol: str) -> str:
     low = s.lower()
     if low.startswith("crypto:"):
         return "crypto:" + s.split(":", 1)[1].upper()
-    if low.startswith(("sh", "sz", "bj", "hk", "us")):
-        return ("us" + s[2:].upper()) if low.startswith("us") else low
+    if low.startswith("hk"):
+        return "hk" + s[2:]          # keep case: hkHSI
+    if low.startswith("us"):
+        return "us" + s[2:].upper()
+    if low.startswith(("sh", "sz", "bj")):
+        return low
     if s.isdigit():
         if len(s) == 6:
             if s[0] == "6":

@@ -34,6 +34,11 @@ def _lib():
     except NameError:
         pass
     names = []
+    try:
+        import libusb_package
+        names.append(str(libusb_package.get_library_path()))
+    except Exception:
+        pass
     if getattr(sys, "frozen", False):
         base = getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
         names += [os.path.join(base, n) for n in

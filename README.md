@@ -54,12 +54,7 @@ python3 -m venv .venv
 .venv/bin/pip install -e .
 ```
 
-macOS / Linux 还需要 libusb：
-
-```bash
-brew install libusb                 # macOS
-sudo apt install libusb-1.0-0       # Debian/Ubuntu
-```
+libusb 由 `libusb-package` 轮子自带，不需要单独安装（系统已有 libusb 时会优先用系统的）。
 
 Linux 普通用户还需要 udev 规则，见驱动仓库的
 [`udev/99-matrixplanet.rules`](https://github.com/yuge-hk/matrixplanet-lcd/blob/main/udev/99-matrixplanet.rules)。

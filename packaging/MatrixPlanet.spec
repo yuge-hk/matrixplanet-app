@@ -14,17 +14,23 @@ for name in sorted(os.listdir(ASSETS)):
         datas.append((path, "matrixplanet/assets"))
 
 binaries = []
-if sys.platform == "darwin":
+try:
+    import libusb_package
+    binaries.append((str(libusb_package.get_library_path()), "."))
+except Exception:
+    pass
+
+if not binaries and sys.platform == "darwin":
     for p in ("/opt/homebrew/lib/libusb-1.0.dylib", "/usr/local/lib/libusb-1.0.dylib"):
         if os.path.exists(p):
             binaries.append((p, "."))
             break
-elif sys.platform.startswith("linux"):
+elif not binaries and sys.platform.startswith("linux"):
     for p in sorted(glob.glob("/usr/lib/*/libusb-1.0.so*")) + glob.glob("/usr/lib/libusb-1.0.so*"):
         if os.path.isfile(p):
             binaries.append((p, "."))
             break
-elif sys.platform == "win32":
+elif not binaries and sys.platform == "win32":
     p = shutil.which("libusb-1.0.dll")
     if p:
         binaries.append((p, "."))

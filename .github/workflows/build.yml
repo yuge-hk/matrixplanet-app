@@ -31,15 +31,11 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: system deps (macOS)
-        if: runner.os == 'macOS'
-        run: brew install libusb
-
       - name: system deps (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libusb-1.0-0 libgl1 libegl1 libxkbcommon0 libdbus-1-3
+          sudo apt-get install -y libgl1 libegl1 libxkbcommon0 libdbus-1-3
 
       - name: install
         run: |
@@ -53,15 +49,6 @@ jobs:
 
       - name: build
         run: pyinstaller packaging/MatrixPlanet.spec --noconfirm --distpath dist --workpath build
-
-      - name: libusb dll (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $url = "https://github.com/libusb/libusb/releases/download/v1.0.27/libusb-1.0.27.7z"
-          Invoke-WebRequest -Uri $url -OutFile libusb.7z
-          7z x libusb.7z -olibusb | Out-Null
-          Copy-Item libusb/MS64/dll/libusb-1.0.dll dist/MatrixPlanet/
 
       - name: package (macOS)
         if: runner.os == 'macOS'

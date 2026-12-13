@@ -830,7 +830,7 @@ class SettingsWindow(QWidget):
 
     def _sync_cfg(self) -> None:
         self.cfg.token = "" if self._token_in_keychain else self.token
-        self._collect_scene_settings()
+        self.cfg.playlist = self._rows()
 
     def _autosave_now(self) -> None:
         try:
@@ -845,15 +845,6 @@ class SettingsWindow(QWidget):
         self.cfg.save()
         self.worker.refresh_now()
         self.saved.setText("已保存 " + time.strftime("%H:%M:%S"))
-
-    def apply_playlist(self, rows: List[Dict], rotation: bool = True) -> None:
-        self.rotation.setChecked(rotation)
-        self._saving_guard = True
-        self.list.clear()
-        for r in rows:
-            self._append(r["scene"], int(r["seconds"]))
-        self._saving_guard = False
-        self._apply()
 
     def maybe_onboard(self, force: bool = False) -> None:
         if self.cfg.onboarded and not force:

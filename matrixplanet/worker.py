@@ -51,6 +51,7 @@ class Worker(QThread):
         clean = [p for p in playlist if p.get("scene")]
         self.playlist = clean or [{"scene": "todo", "seconds": 30}]
         self.rotation = rotation
+        # rotation off means "show the first entry only"
         self.index = 0
         self._scene_start = 0.0
         self._force = True

@@ -388,7 +388,7 @@ class SettingsWindow(QWidget):
         top = QHBoxLayout()
         self.rotation = QCheckBox("轮播")
         self.rotation.setChecked(self.cfg.rotation)
-        self.rotation.toggled.connect(self._apply)
+        self.rotation.toggled.connect(lambda *_: self._apply())
         top.addWidget(self.rotation)
         self.total = QLabel("")
         self.total.setProperty("role", "muted")

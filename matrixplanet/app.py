@@ -19,7 +19,11 @@ def main() -> int:
     # token lives in the OS keychain; migrate any plain-text value
     stored = secrets_store.get()
     if stored:
-        cfg.token = stored
+        if cfg.token:                       # scrub plain-text copy on disk
+            keep = stored
+            cfg.token = ""
+            cfg.save()
+            cfg.token = keep
     elif cfg.token and secrets_store.available() and secrets_store.set(cfg.token):
         cfg.token = ""
         cfg.save()

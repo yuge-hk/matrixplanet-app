@@ -183,6 +183,8 @@ class SettingsWindow(QWidget):
         self._remaining = None
         self._saving_guard = False
         self._saved_token = cfg.token
+        self._token_in_keychain = bool(cfg.token) and secrets_store.available() \
+            and secrets_store.get() == cfg.token
 
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 14, 18, 12)
@@ -550,13 +552,14 @@ class SettingsWindow(QWidget):
 
     def _persist_token(self) -> None:
         token = self.token.text().strip()
-        if token == self._saved_token:
-            return
-        self._saved_token = token
-        if token and secrets_store.available() and secrets_store.set(token):
-            self.cfg.token = ""          # keychain owns it now
-        else:
+        if token != self._saved_token:
+            self._saved_token = token
+            self._token_in_keychain = bool(token) and secrets_store.available() \
+                and secrets_store.set(token)
+        if token and not self._token_in_keychain:
             self.cfg.token = token       # fallback: plain config (mode 600)
+        else:
+            self.cfg.token = ""          # keychain owns it
 
     def apply_playlist(self, rows: List[Dict], rotation: bool = True) -> None:
         self.rotation.setChecked(rotation)

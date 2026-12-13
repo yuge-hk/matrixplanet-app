@@ -24,18 +24,18 @@ class FrameTests(unittest.TestCase):
         self.assertIsNone(core.diff_box(core.to_buffer(a), core.to_buffer(a)))
 
     def test_dirty_rects(self):
-        a = scenes.render_clock()
+        a = core.to_buffer(scenes.render_clock())
         self.assertEqual(core.dirty_rects(a, a), [])
-        b = scenes.render_todo([], "同步")
+        b = core.to_buffer(scenes.render_todo([], "同步"))
         rects = core.dirty_rects(a, b)
         self.assertTrue(rects)
         area = sum(w * h for _, _, w, h in rects)
-        self.assertLess(area, 320 * 480)
+        self.assertLess(area, a.width * a.height)
         for x, y, w, h in rects:
             self.assertGreaterEqual(x, 0)
             self.assertGreaterEqual(y, 0)
-            self.assertLessEqual(x + w, 320)
-            self.assertLessEqual(y + h, 480)
+            self.assertLessEqual(x + w, a.width)
+            self.assertLessEqual(y + h, a.height)
 
     def test_dim(self):
         img = scenes.render_clock()

@@ -18,7 +18,7 @@ class SceneTests(unittest.TestCase):
         b = scenes.make_entry("stock", 20)
         self.assertNotEqual(a["id"], b["id"])
         self.assertEqual(scenes.display_titles([a, b]), ["行情 1", "行情 2"])
-        self.assertNotEqual(a["settings"], b["settings"])  # independent dicts
+        self.assertIsNot(a["settings"], b["settings"])  # independent dicts
 
     def test_secret_not_persisted(self):
         entry = scenes.normalize_entry({"scene": "todo", "settings": {"token": "x"}})

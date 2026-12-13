@@ -610,13 +610,21 @@ class SettingsWindow(QWidget):
         self.transition = QComboBox()
         for value, label in (("grid", "网格（默认）"), ("fine", "细网格"),
                              ("replace", "整体替换"), ("fade", "淡入"),
-                             ("dissolve", "溶解")):
+                             ("dim", "压暗淡入"), ("dissolve", "溶解")):
             self.transition.addItem(label, value)
         idx = self.transition.findData(self.cfg.transition)
         self.transition.setCurrentIndex(idx if idx >= 0 else 0)
         self.transition.currentIndexChanged.connect(self._transition_changed)
         form.addRow("切换动效", self.transition)
-        hint = QLabel("只影响场景切换；画面内的数字更新不变")
+
+        self.speed = QComboBox()
+        for value, label in ((0.5, "快"), (1.0, "正常"), (2.0, "慢")):
+            self.speed.addItem(label, value)
+        idx = self.speed.findData(self.cfg.transition_speed)
+        self.speed.setCurrentIndex(idx if idx >= 0 else 1)
+        self.speed.currentIndexChanged.connect(self._speed_changed)
+        form.addRow("切换速度", self.speed)
+        hint = QLabel("只影响场景切换；速度仅对 淡入 / 压暗 / 溶解 生效")
         hint.setProperty("role", "muted")
         form.addRow("", hint)
         lay.addLayout(form)
@@ -631,6 +639,7 @@ class SettingsWindow(QWidget):
         self.storage.setWordWrap(True)
         lay.addWidget(self.storage)
 
+        self.speed.setEnabled(self.cfg.transition in ("fade", "dim", "dissolve"))
         self.onboard_btn = QPushButton("重新运行引导")
         self.onboard_btn.setObjectName("ghost")
         self.onboard_btn.clicked.connect(lambda: self.maybe_onboard(force=True))
@@ -876,6 +885,13 @@ class SettingsWindow(QWidget):
         mode = self.transition.currentData()
         self.cfg.transition = mode
         self.worker.set_transition(mode)
+        self.speed.setEnabled(mode in ("fade", "dim", "dissolve"))
+        self._touch()
+
+    def _speed_changed(self, *_) -> None:
+        value = float(self.speed.currentData())
+        self.cfg.transition_speed = value
+        self.worker.set_transition_speed(value)
         self._touch()
 
     def _toggle_autostart(self, on: bool) -> None:

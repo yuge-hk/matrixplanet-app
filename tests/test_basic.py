@@ -49,16 +49,26 @@ class FrameTests(unittest.TestCase):
             def send_region(self, data, x, y, w, h):
                 self.regions += 1
 
+            def heartbeat(self):
+                pass
+
         a = core.to_buffer(scenes.render_clock())
         b = core.to_buffer(scenes.render_todo([], "同步"))
-        for mode in ("grid", "fine", "replace", "dissolve"):
+        for mode in ("grid", "fine", "replace", "dissolve", "dim"):
             dev = Fake()
-            core.transition(dev, a, b, mode)
+            core.transition(dev, a, b, mode, 0.5)
             self.assertGreater(dev.regions, 0)
-        dev = Fake()
-        core.transition(dev, a, b, "fade")
         rects = core.dirty_rects(a, b, 16)
+        dev = Fake()
+        core.transition(dev, a, b, "fade", 0.5)
         self.assertEqual(dev.regions, 2 * len(rects))
+        dev = Fake()
+        core.transition(dev, a, b, "fade", 2.0)
+        self.assertEqual(dev.regions, 4 * len(rects))
+        rep = core.dirty_rects(a, b, 24)
+        dev = Fake()
+        core.transition(dev, a, b, "dim", 0.5)
+        self.assertEqual(dev.regions, 2 * len(rep))
 
     def test_dim(self):
         img = scenes.render_clock()

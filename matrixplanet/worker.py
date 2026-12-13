@@ -34,6 +34,7 @@ class Worker(QThread):
         self.index = 0
         self.brightness = cfg.brightness
         self.transition = cfg.transition
+        self.transition_speed = cfg.transition_speed
         self.refresh = max(10, int(cfg.todo_refresh))
         self.token = cfg.token
         self.paused = cfg.paused
@@ -79,6 +80,9 @@ class Worker(QThread):
 
     def set_transition(self, mode: str) -> None:
         self.transition = mode
+
+    def set_transition_speed(self, speed: float) -> None:
+        self.transition_speed = float(speed)
 
     def set_brightness(self, value: int) -> None:
         if value != self.brightness:
@@ -237,7 +241,8 @@ class Worker(QThread):
                     ctx = scenes.SceneContext(datetime.now(), self._tasks, self._synced,
                                               self._todo_error, settings, syncing=self._fetching)
                     img = scenes.dim(scene.render(ctx), self.brightness)
-                    prev = transition(dev, prev, to_buffer(img), self.transition)
+                    prev = transition(dev, prev, to_buffer(img), self.transition,
+                                      self.transition_speed)
                     self.frame.emit(to_qimage(img))
                     last_render = now
                     self._force = False

@@ -267,6 +267,7 @@ MODE_FINE = "fine"
 MODE_REPLACE = "replace"
 MODE_FADE = "fade"
 MODE_DISSOLVE = "dissolve"
+MODE_DIM = "dim"
 
 MODES = {
     MODE_GRID: {"cell": 16, "gap": 0, "pad": 0},
@@ -274,12 +275,68 @@ MODES = {
     MODE_REPLACE: {"cell": 24, "gap": 0, "pad": 0},
 }
 
+FADE_STEPS = {0: (0.55, 1.0), 1: (0.4, 0.7, 1.0), 2: (0.3, 0.55, 0.8, 1.0)}
+def _steps_for(speed: float) -> int:
+    if speed <= 0.75:
+        return 0
+    if speed <= 1.5:
+        return 1
+    return 2
+
+
+def _scaled(img: Image.Image, factor: float) -> Image.Image:
+    lut = [int(v * factor) for v in range(256)] * 3
+    return img.point(lut)
+
 
 def transition(dev: Device, prev: Optional[Image.Image], cur: Image.Image,
-               mode: str = MODE_GRID, full_ratio: float = 0.7) -> Image.Image:
+               mode: str = MODE_GRID, speed: float = 1.0,
+               full_ratio: float = 0.7) -> Image.Image:
     """Grid diff + an optional transition style."""
     if mode == MODE_FADE:
-        return present(dev, prev, cur, full_ratio, fade=True)
+        if prev is None or prev.size != cur.size:
+            dev.send_full(to565(cur))
+            return cur
+        rects = dirty_rects(prev, cur, 16)
+        if not rects:
+            return cur
+        if sum(w * h for _, _, w, h in rects) > full_ratio * cur.width * cur.height:
+            dev.send_full(to565(cur))
+            return cur
+        alphas = FADE_STEPS[_steps_for(speed)]
+        for a in alphas:
+            frame = cur if a >= 1.0 else Image.blend(prev, cur, a)
+            for x, y, w, h in rects:
+                dev.send_region(to565(frame.crop((x, y, x + w, y + h))), x, y, w, h)
+            if a < 1.0:
+                dev.heartbeat()
+                time.sleep(0.05 * speed)
+        return cur
+
+    if mode == MODE_DIM:
+        if prev is None or prev.size != cur.size:
+            dev.send_full(to565(cur))
+            return cur
+        cfg = MODES[MODE_REPLACE]
+        rects = dirty_rects(prev, cur, cfg["cell"], THRESHOLD, cfg["gap"], cfg["pad"])
+        if not rects:
+            return cur
+        if sum(w * h for _, _, w, h in rects) > full_ratio * cur.width * cur.height:
+            dev.send_full(to565(cur))
+            return cur
+        idx = _steps_for(speed)
+        plan = [("old", 0.45), ("old", 0.2), ("new", 0.65), ("new", 1.0)] if idx == 2 else \
+               ([("old", 0.35), ("new", 1.0)] if idx == 0 else
+                [("old", 0.35), ("new", 0.6), ("new", 1.0)])
+        for source, factor in plan:
+            base = prev if source == "old" else cur
+            frame = base if factor >= 1.0 else _scaled(base, factor)
+            for x, y, w, h in rects:
+                dev.send_region(to565(frame.crop((x, y, x + w, y + h))), x, y, w, h)
+            if factor < 1.0:
+                dev.heartbeat()
+                time.sleep(0.06 * speed)
+        return cur
     cfg = MODES.get(mode, MODES[MODE_GRID])
     rects = dirty_rects(prev, cur, cfg["cell"], THRESHOLD, cfg["gap"], cfg["pad"]) \
         if prev is not None and prev.size == cur.size else None
@@ -293,10 +350,11 @@ def transition(dev: Device, prev: Optional[Image.Image], cur: Image.Image,
         dev.send_full(to565(cur))
         return cur
     if mode == MODE_DISSOLVE:
+        delay = 0.0015 if speed <= 0.75 else (0.003 if speed <= 1.5 else 0.006)
         random.shuffle(rects)
         for x, y, w, h in rects:
             dev.send_region(to565(cur.crop((x, y, x + w, y + h))), x, y, w, h)
-            time.sleep(0.003)
+            time.sleep(delay)
     else:
         for x, y, w, h in rects:
             dev.send_region(to565(cur.crop((x, y, x + w, y + h))), x, y, w, h)

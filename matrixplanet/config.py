@@ -46,6 +46,7 @@ class Config:
     paused: bool = False
     onboarded: bool = False
     transition: str = "grid"
+    transition_speed: float = 1.0
 
     @classmethod
     def load(cls) -> "Config":

@@ -1,6 +1,7 @@
 """Background render/send loop with playlist rotation."""
 from __future__ import annotations
 
+import threading
 import time
 from datetime import datetime
 from typing import Dict, List
@@ -42,6 +43,7 @@ class Worker(QThread):
         self._todo_error = ""
         self._synced = ""
         self._last_fetch = 0.0
+        self._fetching = False
         self._reported_ok = False
         self._reconnect = False
         self.device_pid = None
@@ -119,17 +121,31 @@ class Worker(QThread):
         return self.playlist[self.index % len(self.playlist)]
 
     def _fetch(self) -> None:
+        """Kick off a background fetch; the render loop never blocks on HTTP."""
+        if self._fetching:
+            return
         if not self.token:
             self._todo_error = "还没有配置 Todoist Token"
             self._tasks = []
             return
-        try:
-            self._tasks = TodoistClient(self.token).today()
-            self._todo_error = ""
-            self._synced = "同步 " + datetime.now().strftime("%H:%M")
-        except TodoistError as exc:
-            self._todo_error = str(exc)
-            self.error.emit(self._todo_error)
+        self._fetching = True
+        token = self.token
+
+        def run() -> None:
+            try:
+                tasks = TodoistClient(token).today()
+                self._tasks = tasks
+                self._todo_error = ""
+                self._synced = "同步 " + datetime.now().strftime("%H:%M")
+            except TodoistError as exc:
+                self._todo_error = str(exc)
+                self.error.emit(self._todo_error)
+            finally:
+                self._last_fetch = time.time()
+                self._fetching = False
+                self._force = True
+
+        threading.Thread(target=run, daemon=True).start()
 
     def _advance(self, now: float) -> None:
         if not self.rotation or len(self.playlist) < 2:
@@ -190,13 +206,14 @@ class Worker(QThread):
                     self.scene_changed.emit(scene.title)
                     self._force = True
 
-                if scene.wants_todo and (now - self._last_fetch >= self.refresh or self._force):
+                if scene.wants_todo and not self._fetching \
+                        and now - self._last_fetch >= self.refresh:
                     self._fetch()
-                    self._last_fetch = now
 
                 if self._force or now - last_render >= scene.interval:
                     ctx = scenes.SceneContext(datetime.now(), self._tasks, self._synced,
-                                              self._todo_error, scenes.get_settings(scene.key))
+                                              self._todo_error, scenes.get_settings(scene.key),
+                                              syncing=self._fetching)
                     img = scenes.dim(scene.render(ctx), self.brightness)
                     prev = present(dev, prev, to_buffer(img))
                     self.frame.emit(to_qimage(img))

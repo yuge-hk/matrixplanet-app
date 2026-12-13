@@ -9,7 +9,7 @@ from datetime import date, datetime
 from typing import List, Optional
 
 BASE = "https://api.todoist.com/api/v1"
-TIMEOUT = 15
+TIMEOUT = 8
 
 
 class TodoistError(Exception):

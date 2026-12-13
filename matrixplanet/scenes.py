@@ -106,6 +106,7 @@ class SceneContext:
     synced: str = ""
     todo_error: str = ""
     settings: Dict = field(default_factory=dict)
+    syncing: bool = False
 
 
 class Scene:
@@ -188,11 +189,17 @@ def load_plugins(directory: Path) -> List[str]:
 # built-in scenes
 # ---------------------------------------------------------------------------
 def render_todo(tasks: List[Task], synced: str = "", error: str = "",
-                now: Optional[datetime] = None) -> Image.Image:
+                now: Optional[datetime] = None, syncing: bool = False) -> Image.Image:
     now = now or datetime.now()
     img = canvas()
     d = ImageDraw.Draw(img)
     header(d, "TODAY", f"{now.month}/{now.day} · {len(tasks)} 项")
+
+    if syncing and not tasks and not error:
+        d.text((24, 118), "正在同步 Todoist…", font=font(26), fill=MUTED)
+        d.text((24, 160), "首次加载可能需要几秒", font=font(16), fill=DIM)
+        footer(d, "Todoist", "同步中")
+        return img
 
     if error:
         d.text((24, 118), "Todoist 连接失败", font=font(28), fill=RED)
@@ -256,7 +263,7 @@ class TodoScene(Scene):
     ]
 
     def render(self, ctx: SceneContext) -> Image.Image:
-        return render_todo(ctx.tasks, ctx.synced, ctx.todo_error, ctx.now)
+        return render_todo(ctx.tasks, ctx.synced, ctx.todo_error, ctx.now, ctx.syncing)
 
 
 @register

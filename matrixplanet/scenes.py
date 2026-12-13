@@ -18,16 +18,22 @@ settings window automatically.
 from __future__ import annotations
 
 import importlib.util
+import math
+import os
 import re
 import sys
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional, Type
 
 from PIL import Image, ImageDraw, ImageFont
 
+from .feeds import moon as moon_feed
+from .feeds import nowplaying as np_feed
+from .feeds import sysinfo
+from .feeds import weather as weather_feed
 from .quotes.service import get_service
 from .todoist import Task
 
@@ -47,6 +53,14 @@ _FONT = "/Library/Fonts/Arial Unicode.ttf"
 if not Path(_FONT).exists():
     _FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 _cache = {}
+
+
+def human_bytes(n: float) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if abs(n) < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit in ("B", "KB") else f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n:.1f} GB"
 
 
 def font(size: int):
@@ -496,3 +510,291 @@ class StockScene(Scene):
         for q in quotes:
             self._row(d, q, y, up, down, spark=svc.spark(q.symbol))
             y += 52
+
+
+# ---------------------------------------------------------------------------
+# help
+# ---------------------------------------------------------------------------
+def _wrap(d, text, f, width):
+    lines, line = [], ""
+    for ch in text:
+        if d.textlength(line + ch, font=f) > width:
+            lines.append(line)
+            line = ch
+        else:
+            line += ch
+    if line:
+        lines.append(line)
+    return lines[:2]
+
+
+def _draw_moon(d, cx, cy, r, age):
+    f = age / moon_feed.SYNODIC
+    cos_p = math.cos(2 * math.pi * f)
+    lit, dark = (236, 233, 218), (24, 26, 34)
+    d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=dark, outline=(60, 62, 74))
+    for yy in range(-r, r):
+        half = math.sqrt(max(0, r * r - yy * yy))
+        xt = cos_p * half
+        if f < 0.5:
+            d.line([cx + xt, cy + yy, cx + half, cy + yy], fill=lit)
+        else:
+            d.line([cx - half, cy + yy, cx - xt, cy + yy], fill=lit)
+
+
+def _events(text, today=None):
+    today = today or date.today()
+    out = []
+    for chunk in re.split(r"[;\n]+", str(text or "")):
+        parts = [p.strip() for p in chunk.split(",") if p.strip()]
+        if len(parts) < 2:
+            continue
+        name, when = parts[0], parts[1]
+        repeat = len(parts) > 2 and parts[2] in ("每年", "repeat", "y", "Y")
+        try:
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", when):
+                target = date.fromisoformat(when)
+                if target < today:
+                    if not repeat:
+                        continue
+                    target = target.replace(year=today.year + 1)
+            elif re.fullmatch(r"\d{1,2}-\d{1,2}", when):
+                m, dd = (int(x) for x in when.split("-"))
+                target = date(today.year, m, dd)
+                if target < today:
+                    target = date(today.year + 1, m, dd)
+            else:
+                continue
+        except ValueError:
+            continue
+        out.append((name, target, (target - today).days))
+    return sorted(out, key=lambda x: x[2])
+
+
+@register
+class WeatherScene(Scene):
+    key = "weather"
+    title = "天气"
+    interval = 60.0
+    settings = [
+        {"key": "city", "label": "城市", "type": "text", "default": "杭州",
+         "help": "支持城市名或中国天气网代码，如 杭州 / 101210101"},
+    ]
+
+    def render(self, ctx: SceneContext) -> Image.Image:
+        city = str(ctx.settings.get("city", "杭州"))
+        img = canvas()
+        d = ImageDraw.Draw(img)
+        header(d, "WEATHER", "")
+        try:
+            w = weather_feed.fetch(city)
+        except Exception as exc:
+            d.text((24, 118), "天气获取失败", font=font(26), fill=RED)
+            d.text((24, 158), ellipsize(d, str(exc), W - 48, font(15)), font=font(15), fill=DIM)
+            footer(d, city, "中国天气网")
+            return img
+
+        d.text((14, 44), f"{w.temp}°", font=font(104), fill=FG)
+        d.text((196, 62), w.text, font=font(30), fill=FG)
+        d.text((196, 106), f"{w.high}° / {w.low}°", font=font(22), fill=MUTED)
+        d.text((16, 168), f"湿度 {w.humidity}   {w.aqi}   {w.wind}", font=font(17), fill=MUTED)
+
+        x = 16
+        for day in w.days[:3]:
+            d.text((x, 210), day.week, font=font(14), fill=DIM)
+            d.text((x, 230), ellipsize(d, day.text, 150, font(17)), font=font(17), fill=FG)
+            d.text((x, 252), f"{day.high}° / {day.low}°", font=font(14), fill=MUTED)
+            x += 160
+
+        footer(d, f"{w.city} · {w.updated}", "中国天气网")
+        return img
+
+
+@register
+class CountdownScene(Scene):
+    key = "countdown"
+    title = "倒计时"
+    interval = 3600.0
+    settings = [
+        {"key": "events", "label": "事件", "type": "text",
+         "default": "春节,2027-02-17; 生日,09-14,每年",
+         "help": "名称,日期[,每年]；多条用分号分隔，日期可写 2027-02-17 或 09-14"},
+    ]
+
+    def render(self, ctx: SceneContext) -> Image.Image:
+        img = canvas()
+        d = ImageDraw.Draw(img)
+        today = date.today()
+        header(d, "COUNTDOWN", today.strftime("%m/%d"))
+        items = _events(ctx.settings.get("events", ""), today)
+
+        if not items:
+            d.text((24, 116), "还没有事件", font=font(26), fill=MUTED)
+            d.text((24, 156), "右键 → 画面设置，填入日期", font=font(17), fill=DIM)
+            footer(d, "倒计时", "本地计算")
+            return img
+
+        name, target, days = items[0]
+        d.text((20, 58), f"距离 {name}", font=font(24), fill=MUTED)
+        d.text((16, 84), str(days), font=font(120), fill=FG)
+        dw = d.textlength(str(days), font=font(120))
+        d.text((24 + dw, 168), "天", font=font(26), fill=MUTED)
+        d.text((20, 220), f"{target:%Y-%m-%d} · 星期{'一二三四五六日'[target.weekday()]}",
+               font=font(18), fill=MUTED)
+
+        y = 100
+        for nm, tg, dd in items[1:3]:
+            d.text((300, y), nm, font=font(16), fill=DIM)
+            val = f"{dd} 天"
+            d.text((464 - d.textlength(val, font=font(18)), y), val, font=font(18), fill=FG)
+            y += 34
+
+        footer(d, "倒计时", "每年重复支持")
+        return img
+
+
+@register
+class StatsScene(Scene):
+    key = "stats"
+    title = "系统监控"
+    interval = 1.0
+    settings = [
+        {"key": "refresh", "label": "采样间隔", "type": "int", "default": 2,
+         "min": 1, "max": 10, "suffix": "秒"},
+        {"key": "disk", "label": "显示磁盘", "type": "bool", "default": True},
+    ]
+
+    def __init__(self) -> None:
+        self.info = sysinfo.SysInfo()
+
+    def render(self, ctx: SceneContext) -> Image.Image:
+        st = ctx.settings
+        s = self.info.sample()
+        img = canvas()
+        d = ImageDraw.Draw(img)
+        header(d, "SYSTEM", "uptime " + s["uptime"])
+
+        rows = [("CPU", s["cpu"]), ("MEMORY", s["mem"])]
+        if st.get("disk", True):
+            rows.append(("DISK", s["disk"]))
+        y = 44
+        for label, value in rows:
+            d.text((16, y), label, font=font(15), fill=MUTED)
+            val = f"{value:.0f}%"
+            d.text((464 - d.textlength(val, font=font(30)), y - 8), val, font=font(30), fill=FG)
+            color = GREEN if value < 60 else YELLOW if value < 85 else RED
+            d.rounded_rectangle([16, y + 38, 464, y + 46], radius=4, fill=(30, 32, 40))
+            w = max(8, int(448 * min(1, value / 100)))
+            d.rounded_rectangle([16, y + 38, 16 + w, y + 46], radius=4, fill=color)
+            y += 58
+
+        d.text((16, 226), f"↓ {human_bytes(s['down'])}/s", font=font(26), fill=GREEN)
+        d.text((252, 226), f"↑ {human_bytes(s['up'])}/s", font=font(26), fill=BLUE)
+        osname = "macOS" if os.uname().sysname == "Darwin" else "Linux"
+        footer(d, f"{osname} · {s['cores']} cores", "1s")
+        return img
+
+
+@register
+class MoonScene(Scene):
+    key = "moon"
+    title = "月相 · 日出日落"
+    interval = 600.0
+    settings = [
+        {"key": "city", "label": "城市", "type": "text", "default": "杭州",
+         "help": "用于经纬度；也可直接填 30.29,120.16"},
+    ]
+
+    def render(self, ctx: SceneContext) -> Image.Image:
+        img = canvas()
+        d = ImageDraw.Draw(img)
+        now = datetime.now()
+        header(d, "MOON", now.strftime("%Y/%m/%d"))
+        age, illum, name, waxing = moon_feed.phase(now)
+        _draw_moon(d, 92, 190, 74, age)
+
+        d.text((196, 54), name, font=font(30), fill=FG)
+        d.text((196, 98), f"{illum * 100:.0f}% 被照亮", font=font(20), fill=MUTED)
+        d.text((196, 128), f"月龄 {age:.1f} 天", font=font(17), fill=DIM)
+
+        city = str(ctx.settings.get("city", "杭州"))
+        try:
+            if re.fullmatch(r"\s*-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?\s*", city):
+                lat, lon = (float(x) for x in city.split(","))
+            else:
+                lat, lon = moon_feed.geocode(city)
+        except Exception:
+            lat, lon = 30.29, 120.16
+        rise, sett = moon_feed.sun_times(now.date(), lat, lon)
+
+        d.line([196, 164, 464, 164], fill=(40, 42, 50))
+        d.text((196, 178), f"日出  {rise}", font=font(19), fill=YELLOW)
+        d.text((196, 206), f"日落  {sett}", font=font(19), fill=BLUE)
+        try:
+            h1, m1 = (int(x) for x in rise.split(":"))
+            h2, m2 = (int(x) for x in sett.split(":"))
+            mins = (h2 * 60 + m2) - (h1 * 60 + m1)
+            d.text((196, 238), f"白天 {mins // 60}h{mins % 60:02d}m", font=font(16), fill=DIM)
+        except ValueError:
+            pass
+        footer(d, city, "本地计算")
+        return img
+
+
+_art_cache = {}
+
+
+@register
+class NowPlayingScene(Scene):
+    key = "nowplaying"
+    title = "正在播放"
+    interval = 1.0
+    settings = []
+
+    def render(self, ctx: SceneContext) -> Image.Image:
+        img = canvas()
+        d = ImageDraw.Draw(img)
+        header(d, "NOW PLAYING", "")
+        np = np_feed.now_playing()
+        if not np:
+            d.text((24, 120), "未在播放", font=font(30), fill=MUTED)
+            d.text((24, 164), "在 Music / Spotify 里播放后显示", font=font(17), fill=DIM)
+            footer(d, "macOS · AppleScript", "")
+            return img
+
+        d.text((16, 12), "NOW PLAYING", font=font(22), fill=FG)
+        appw = d.textlength(np.app, font=font(16))
+        d.text((464 - appw, 18), np.app, font=font(16), fill=MUTED)
+
+        if np.art and os.path.exists(np.art):
+            try:
+                art = _art_cache.get(np.art)
+                if art is None:
+                    art = Image.open(np.art).convert("RGB").resize((180, 180))
+                    _art_cache[np.art] = art
+                img.paste(art, (16, 54))
+                d.rectangle([16, 54, 195, 233], outline=(40, 42, 50))
+            except Exception:
+                pass
+
+        lines = _wrap(d, np.title, font(25), 248)
+        y = 56
+        for line in lines:
+            d.text((212, y), line, font=font(25), fill=FG)
+            y += 32
+        d.text((212, y + 4), ellipsize(d, np.artist, 240, font(18)), font=font(18), fill=MUTED)
+        d.text((212, y + 30), ellipsize(d, np.album, 240, font(14)), font=font(14), fill=DIM)
+
+        if np.state == "paused":
+            d.text((212, y + 58), "已暂停", font=font(16), fill=YELLOW)
+
+        dur = max(1, np.duration)
+        pct = max(0, min(1, np.position / dur))
+        d.rounded_rectangle([212, 232, 464, 238], radius=3, fill=(34, 36, 46))
+        d.rounded_rectangle([212, 232, 212 + int(252 * pct), 238], radius=3, fill=ACCENT)
+        d.text((212, 246), f"{int(np.position) // 60}:{int(np.position) % 60:02d}", font=font(13), fill=DIM)
+        t = f"{int(np.duration) // 60}:{int(np.duration) % 60:02d}"
+        d.text((464 - d.textlength(t, font=font(13)), 246), t, font=font(13), fill=DIM)
+        state_cn = {"playing": "播放中", "paused": "已暂停", "stopped": "已停止"}.get(np.state, np.state)
+        footer(d, "macOS · AppleScript", state_cn)
+        return img

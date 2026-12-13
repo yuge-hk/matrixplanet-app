@@ -553,7 +553,7 @@ class SettingsWindow(QWidget):
 
     def _add_menu(self) -> QMenu:
         menu = QMenu(self)
-        builtin_keys = {"todo", "clock", "stock"}
+        builtin_keys = {"todo", "clock", "stock", "weather", "countdown", "stats", "moon", "nowplaying"}
         groups = {"内置": [], "插件": []}
         for sc in scenes.all_scenes():
             groups["内置" if sc.key in builtin_keys else "插件"].append(sc)

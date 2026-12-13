@@ -43,6 +43,7 @@ class Config:
     todo_refresh: int = 60       # seconds between Todoist refetches
     token: str = ""              # Todoist API token
     paused: bool = False
+    onboarded: bool = False
 
     @classmethod
     def load(cls) -> "Config":

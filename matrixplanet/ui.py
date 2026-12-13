@@ -7,14 +7,14 @@ from typing import Dict, List, Optional
 
 from PIL import Image, ImageDraw, ImageFont
 from PySide6.QtCore import QSize, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import (QAction, QActionGroup, QColor, QIcon, QImage, QPainter,
-                           QPixmap)
+from PySide6.QtGui import (QAction, QActionGroup, QColor, QIcon, QImage, QKeySequence,
+                           QPainter, QPixmap, QShortcut)
 from PySide6.QtWidgets import (QAbstractItemView, QStyle, QCheckBox, QFormLayout, QHBoxLayout,
                                QLabel, QLineEdit, QListWidget, QMenu, QPushButton,
                                QSlider, QSpinBox, QStyledItemDelegate, QSystemTrayIcon,
                                QTabWidget, QVBoxLayout, QWidget)
 
-from . import scenes
+from . import autostart, scenes, secrets_store
 from .config import Config
 from .todoist import TodoistClient
 from .worker import Worker
@@ -64,15 +64,20 @@ QCheckBox::indicator:checked {{ background:{ACCENT}; border-color:{ACCENT};
 """
 
 
-def app_icon(size: int = 64) -> QIcon:
+def app_icon(size: int = 64, paused: bool = False) -> QIcon:
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    d.rounded_rectangle([0, 0, size - 1, size - 1], radius=size // 8, fill=(228, 67, 50, 255))
-    try:
-        f = ImageFont.truetype("/Library/Fonts/Arial Unicode.ttf", int(size * 0.62))
-    except OSError:
-        f = ImageFont.load_default()
-    d.text((size * 0.18, size * 0.10), "M", font=f, fill=(255, 255, 255, 255))
+    color = (90, 94, 110, 255) if paused else (228, 67, 50, 255)
+    d.rounded_rectangle([0, 0, size - 1, size - 1], radius=size // 8, fill=color)
+    if paused:
+        d.rectangle([size * 0.34, size * 0.28, size * 0.45, size * 0.72], fill=(255, 255, 255, 255))
+        d.rectangle([size * 0.55, size * 0.28, size * 0.66, size * 0.72], fill=(255, 255, 255, 255))
+    else:
+        try:
+            f = ImageFont.truetype("/Library/Fonts/Arial Unicode.ttf", int(size * 0.62))
+        except OSError:
+            f = ImageFont.load_default()
+        d.text((size * 0.18, size * 0.10), "M", font=f, fill=(255, 255, 255, 255))
     return QIcon(QPixmap.fromImage(
         QImage(img.tobytes(), size, size, size * 4, QImage.Format_RGBA8888).copy()))
 
@@ -177,6 +182,7 @@ class SettingsWindow(QWidget):
         self._scene = ""
         self._remaining = None
         self._saving_guard = False
+        self._saved_token = cfg.token
 
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 14, 18, 12)
@@ -207,6 +213,13 @@ class SettingsWindow(QWidget):
         left.setSpacing(10)
         self.preview = Preview()
         left.addWidget(self.preview, 1)
+
+        self.banner = QLabel()
+        self.banner.setVisible(False)
+        self.banner.setWordWrap(True)
+        self.banner.setTextFormat(Qt.RichText)
+        self.banner.linkActivated.connect(lambda _: self.tabs.setCurrentIndex(2))
+        left.addWidget(self.banner)
         row = QHBoxLayout()
         row.addWidget(QLabel("亮度"))
         self.bright = QSlider(Qt.Horizontal)
@@ -248,8 +261,8 @@ class SettingsWindow(QWidget):
         foot.addWidget(self.saved)
         foot.addStretch(1)
         self.autostart = QCheckBox("开机自启")
-        self.autostart.setEnabled(False)
-        self.autostart.setToolTip("后续版本支持")
+        self.autostart.setChecked(autostart.enabled())
+        self.autostart.toggled.connect(self._toggle_autostart)
         foot.addWidget(self.autostart)
         self.save_btn = QPushButton("保存")
         self.save_btn.setObjectName("primary")
@@ -281,6 +294,11 @@ class SettingsWindow(QWidget):
             self._append(item.get("scene"), int(item.get("seconds", 30)))
         self._recalc_total()
         self._apply(live=False)
+        self._update_banner()
+
+        QShortcut(QKeySequence.Preferences, self, activated=self._show_self)
+        QShortcut(QKeySequence("Ctrl+R"), self, activated=self._refresh_now)
+        QShortcut(QKeySequence("Ctrl+Q"), self, activated=self._quit)
 
     # ------------------------------------------------------------------
     # tabs
@@ -365,8 +383,12 @@ class SettingsWindow(QWidget):
         self.reset_bright = QPushButton("亮度恢复 80%")
         self.reset_bright.setObjectName("ghost")
         self.reset_bright.clicked.connect(lambda: self.bright.setValue(80))
+        self.onboard_btn = QPushButton("重新运行引导")
+        self.onboard_btn.setObjectName("ghost")
+        self.onboard_btn.clicked.connect(lambda: self.maybe_onboard(force=True))
         row.addWidget(self.reconnect_btn)
         row.addWidget(self.reset_bright)
+        row.addWidget(self.onboard_btn)
         row.addStretch(1)
         lay.addLayout(row)
         lay.addStretch(1)
@@ -483,6 +505,7 @@ class SettingsWindow(QWidget):
         self.worker.set_token(text.strip())
         self.cfg.token = text.strip()
         self._touch()
+        self._update_banner()
 
     def _refresh_changed(self, value: int) -> None:
         self.worker.set_refresh(value)
@@ -512,6 +535,7 @@ class SettingsWindow(QWidget):
         self._autosave.start()
 
     def _autosave_now(self) -> None:
+        self._persist_token()
         try:
             self.cfg.save()
             self.saved.setText("已自动保存 " + time.strftime("%H:%M:%S"))
@@ -519,9 +543,64 @@ class SettingsWindow(QWidget):
             self.saved.setText(f"保存失败：{exc}")
 
     def _save_now(self) -> None:
+        self._persist_token()
         self.cfg.save()
         self.worker.refresh_now()
         self.saved.setText("已保存 " + time.strftime("%H:%M:%S"))
+
+    def _persist_token(self) -> None:
+        token = self.token.text().strip()
+        if token == self._saved_token:
+            return
+        self._saved_token = token
+        if token and secrets_store.available() and secrets_store.set(token):
+            self.cfg.token = ""          # keychain owns it now
+        else:
+            self.cfg.token = token       # fallback: plain config (mode 600)
+
+    def apply_playlist(self, rows: List[Dict], rotation: bool = True) -> None:
+        self.rotation.setChecked(rotation)
+        self._saving_guard = True
+        self.list.clear()
+        for r in rows:
+            self._append(r["scene"], int(r["seconds"]))
+        self._saving_guard = False
+        self._apply()
+
+    def maybe_onboard(self, force: bool = False) -> None:
+        if self.cfg.onboarded and not force:
+            return
+        from .onboarding import Onboarding
+        Onboarding(self, self.worker, self.cfg).exec()
+
+    def _show_self(self) -> None:
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def _toggle_autostart(self, on: bool) -> None:
+        ok = autostart.set_enabled(on)
+        if ok:
+            self.saved.setText(("已设置开机自启 " if on else "已取消开机自启 ")
+                               + time.strftime("%H:%M:%S"))
+        else:
+            self.autostart.blockSignals(True)
+            self.autostart.setChecked(not on)
+            self.autostart.blockSignals(False)
+            self.saved.setText("开机自启设置失败")
+
+    def _update_banner(self) -> None:
+        token = self.token.text().strip()
+        if not token:
+            self.banner.setText('还没连接 Todoist · <a href="acc" style="color:#e0b45a">去账号页设置</a>')
+            self.banner.setStyleSheet("background:#2a2314;color:#e0b45a;border-radius:8px;padding:7px 10px")
+            self.banner.setVisible(True)
+        elif "已连接" not in self._conn and self._conn != "启动中…":
+            self.banner.setText("未找到设备 · 请检查 USB 连接")
+            self.banner.setStyleSheet("background:#2a1614;color:#ff8a80;border-radius:8px;padding:7px 10px")
+            self.banner.setVisible(True)
+        else:
+            self.banner.setVisible(False)
 
     # ------------------------------------------------------------------
     # worker signals
@@ -540,6 +619,7 @@ class SettingsWindow(QWidget):
         else:
             self._set_pill("#3a3f52", text)
         self._refresh_scene_label()
+        self._update_banner()
 
     def _on_scene(self, title: str) -> None:
         self._scene = title
@@ -596,6 +676,13 @@ class SettingsWindow(QWidget):
 
     def _clear_token(self) -> None:
         self.token.clear()
+        self._saved_token = ""
+        secrets_store.delete()
+        self.cfg.token = ""
+        self.cfg.save()
+        self.worker.set_token("")
+        self._update_banner()
+        self.saved.setText("已清除 Token")
 
     def _quit(self) -> None:
         self.worker.stop()
@@ -687,6 +774,7 @@ class Tray(QSystemTrayIcon):
         self.worker.set_paused(paused)
         self.act_pause.setText("继续" if paused else "暂停")
         self.window.pause_btn.setChecked(paused)
+        self.setIcon(app_icon(paused=paused))
 
     def _set_bright(self, pct: int) -> None:
         self.window.bright.setValue(pct)

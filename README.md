@@ -19,6 +19,10 @@ Windows / Linux，通过 libusb 直接驱动 CH552 方案的 320×480 小屏（�
 * **省带宽**：整帧只在首次发送，之后只发变化的矩形区域（RCF0）
 * **自动重连**：拔插/休眠恢复后自动重新连接
 * **心跳保活**：后台每秒 HBT0，屏幕不会自己熄
+* **首次引导**：三步向导（检测设备 → 填 Token → 选画面）
+* **开机自启**：macOS LaunchAgent / Linux autostart / Windows 注册表
+* **Token 存钥匙串**：macOS 钥匙串、Linux Secret Service，读不到才回退配置文件
+* **空状态提示**：没设备、没 Token 时窗口里有明确提示和跳转
 
 ## 安装
 
@@ -47,8 +51,9 @@ Linux 普通用户还需要 udev 规则，见驱动仓库的
 2. 复制 **API token**
 3. 粘到程序里的「API Token」输入框，点「测试」，再「保存」
 
-Token 保存在 `~/Library/Application Support/matrixplanet/config.json`
-（权限 600），后续版本会改存系统钥匙串。
+Token 默认存进系统钥匙串（macOS「钥匙串访问」里搜 MatrixPlanet）；
+钥匙串不可用时才回退到 `~/Library/Application Support/matrixplanet/config.json`
+（权限 600）。
 
 ## 运行
 
@@ -57,6 +62,15 @@ Token 保存在 `~/Library/Application Support/matrixplanet/config.json`
 ```
 
 不带 `--show` 时只驻留托盘；点托盘图标或菜单里的「设置…」打开窗口。
+关闭窗口只是隐藏，退出请用托盘菜单或 ⌘Q。
+
+### 快捷键
+
+| 快捷键 | 作用 |
+|---|---|
+| ⌘, | 打开设置 |
+| ⌘R | 立即刷新 |
+| ⌘Q | 退出 |
 
 ## 轮播与自定义画面
 
@@ -120,11 +134,12 @@ matrixplanet/
 - [x] 设备协议封装、整帧/局部刷新、亮度、心跳
 - [x] Todoist 今日视图（逾期 + 今天）
 - [x] 托盘 + 设置 + 预览
-- [ ] 完成/勾选任务（写回 Todoist）
+- [x] 仅展示，不做任务写回（勾选/完成仍在 Todoist 官方客户端操作）
 - [x] 多画面轮播（顺序、停留时间可配置）
 - [x] 场景插件接口
 - [ ] 内置系统监控 / 行情画面
-- [ ] 开机自启
+- [x] 开机自启（LaunchAgent / autostart / 注册表）
+- [x] 首次引导、钥匙串存 Token
 - [ ] macOS 公证、Windows 安装包（含 WinUSB 驱动）、Linux AppImage
 - [ ] 抽成独立协议包，直接依赖 matrixplanet-lcd
 
@@ -134,6 +149,7 @@ matrixplanet/
   只验证了 macOS。
 - 屏幕是 320×480、RGB565，文字最小建议 14px，再小会糊。
 - 使用的 VID/PID 是 pid.codes 的测试号，同 ID 的其他设备需要改 `core.py`。
+- 屏幕仅用于展示：不支持在屏上完成任务，避免和官方客户端状态冲突。
 
 ## 许可证
 

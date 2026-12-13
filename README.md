@@ -9,6 +9,8 @@ Windows / Linux，通过 libusb 直接驱动 CH552 方案的 320×480 小屏（�
 ## 功能
 
 * **Todoist 今日视图**：逾期 + 今天，按紧急程度排序，显示项目、时间、优先级
+* **可配置轮播**：顺序、每屏停留秒数都能改；关闭轮播只显示第一屏
+* **场景插件**：把 `py` 文件丢进配置目录就能加自己的画面
 * **托盘常驻**：显示设置 / 暂停 / 亮度 / 立即刷新 / 退出
 * **设置窗口**：画面切换、亮度、刷新间隔、API Token、实时预览
 * **离线可跑**：没填 Token 时显示提示，不会崩
@@ -54,6 +56,47 @@ Token 保存在 `~/Library/Application Support/matrixplanet/config.json`
 
 不带 `--show` 时只驻留托盘；点托盘图标或菜单里的「设置…」打开窗口。
 
+## 轮播与自定义画面
+
+设置窗口中间就是播放列表：
+
+* 勾选「轮播」→ 按表格顺序循环；取消勾选 → 只显示第一行
+* 每行选画面、填停留秒数，用 `↑ ↓` 调顺序，`＋添加` / `删除`
+* 改动即时生效，点「保存」持久化到 `config.json`
+
+内置两个画面：**Todoist 待办**、**时钟**。
+
+### 写自己的画面
+
+`matrixplanet/scenes.py` 里的 `Scene` 就是一个类：
+
+```python
+from matrixplanet.scenes import Scene, register, canvas
+
+@register
+class Weather(Scene):
+    key = "weather"          # 唯一 ID（存进配置）
+    title = "天气"           # 设置里显示的名字
+    interval = 60            # 可见时多久重画一次（秒）
+
+    def render(self, ctx):
+        img = canvas()       # 480x320 RGB
+        ...
+        return img
+```
+
+把文件放到：
+
+| 系统 | 目录 |
+|---|---|
+| macOS | `~/Library/Application Support/matrixplanet/scenes/` |
+| Linux | `~/.config/matrixplanet/scenes/` |
+| Windows | `%APPDATA%\matrixplanet\scenes\` |
+
+重启程序，它就会出现在「画面」下拉框里。完整例子见
+[`examples/scene_stock.py`](examples/scene_stock.py)。插件报错不会影响主程序，
+终端里会打印加载失败原因。
+
 ## 架构
 
 ```
@@ -76,7 +119,9 @@ matrixplanet/
 - [x] Todoist 今日视图（逾期 + 今天）
 - [x] 托盘 + 设置 + 预览
 - [ ] 完成/勾选任务（写回 Todoist）
-- [ ] 多画面轮播（时钟/系统监控/行情）
+- [x] 多画面轮播（顺序、停留时间可配置）
+- [x] 场景插件接口
+- [ ] 内置系统监控 / 行情画面
 - [ ] 开机自启
 - [ ] macOS 公证、Windows 安装包（含 WinUSB 驱动）、Linux AppImage
 - [ ] 抽成独立协议包，直接依赖 matrixplanet-lcd

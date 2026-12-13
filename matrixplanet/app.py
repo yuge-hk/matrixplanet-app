@@ -5,13 +5,16 @@ import sys
 
 from PySide6.QtWidgets import QApplication
 
-from .config import Config
+from . import scenes
+from .config import Config, scenes_dir
 from .ui import SettingsWindow, Tray, app_icon
 from .worker import Worker
 
 
 def main() -> int:
     cfg = Config.load()
+    scenes.load_plugins(scenes_dir())
+
     app = QApplication(sys.argv)
     app.setApplicationName("MatrixPlanet")
     app.setQuitOnLastWindowClosed(False)

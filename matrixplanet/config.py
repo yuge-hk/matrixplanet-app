@@ -6,6 +6,7 @@ import os
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import Dict, List
 
 
 def config_dir() -> Path:
@@ -23,9 +24,21 @@ def config_path() -> Path:
     return config_dir() / "config.json"
 
 
+def scenes_dir() -> Path:
+    """Drop your own scene modules here."""
+    path = config_dir() / "scenes"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def default_playlist() -> List[Dict]:
+    return [{"scene": "todo", "seconds": 30}, {"scene": "clock", "seconds": 10}]
+
+
 @dataclass
 class Config:
-    scene: str = "todo"          # todo | clock
+    rotation: bool = True
+    playlist: List[Dict] = field(default_factory=default_playlist)
     brightness: int = 80
     todo_refresh: int = 60       # seconds between Todoist refetches
     token: str = ""              # Todoist API token
@@ -34,13 +47,19 @@ class Config:
     @classmethod
     def load(cls) -> "Config":
         path = config_path()
+        cfg = cls()
         if path.exists():
             try:
                 data = json.loads(path.read_text("utf-8"))
-                return cls(**{k: v for k, v in data.items() if k in cls.__dataclass_fields__})
+                known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
+                cfg = cls(**known)
+                if not data.get("playlist") and data.get("scene"):
+                    cfg.playlist = [{"scene": data["scene"], "seconds": 30}]
             except Exception:
                 pass
-        return cls()
+        cfg.playlist = [p for p in cfg.playlist if isinstance(p, dict) and p.get("scene")] \
+            or default_playlist()
+        return cfg
 
     def save(self) -> None:
         path = config_path()

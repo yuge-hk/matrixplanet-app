@@ -1,15 +1,17 @@
 """Tray icon and settings window."""
 from __future__ import annotations
 
-import webbrowser
+from typing import Dict, List
 
 from PIL import Image, ImageDraw, ImageFont
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QAction, QActionGroup, QIcon, QImage, QPixmap
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QHBoxLayout,
-                               QLabel, QLineEdit, QMenu, QPushButton, QSlider,
-                               QSpinBox, QSystemTrayIcon, QVBoxLayout, QWidget)
+                               QHeaderView, QLabel, QLineEdit, QMenu, QPushButton,
+                               QSlider, QSpinBox, QSystemTrayIcon, QTableWidget,
+                               QVBoxLayout, QWidget)
 
+from . import scenes
 from .config import Config
 from .todoist import TodoistClient
 from .worker import Worker
@@ -18,8 +20,7 @@ from .worker import Worker
 def app_icon(size: int = 64) -> QIcon:
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    r = size // 8
-    d.rounded_rectangle([0, 0, size - 1, size - 1], radius=r, fill=(228, 67, 50, 255))
+    d.rounded_rectangle([0, 0, size - 1, size - 1], radius=size // 8, fill=(228, 67, 50, 255))
     try:
         f = ImageFont.truetype("/Library/Fonts/Arial Unicode.ttf", int(size * 0.62))
     except OSError:
@@ -27,12 +28,6 @@ def app_icon(size: int = 64) -> QIcon:
     d.text((size * 0.18, size * 0.10), "M", font=f, fill=(255, 255, 255, 255))
     return QIcon(QPixmap.fromImage(
         QImage(img.tobytes(), size, size, size * 4, QImage.Format_RGBA8888).copy()))
-
-
-def pil_to_pixmap(img) -> QPixmap:
-    return QPixmap.fromImage(
-        QImage(img.tobytes(), img.width, img.height, img.width * 3,
-               QImage.Format_RGB888).copy())
 
 
 class TokenTester(QThread):
@@ -57,31 +52,58 @@ class SettingsWindow(QWidget):
         self.cfg = cfg
         self.setWindowTitle("MatrixPlanet")
         self.setWindowIcon(app_icon())
-        self.setMinimumWidth(560)
+        self.setMinimumWidth(600)
+
+        self._conn = "启动中…"
+        self._scene = ""
 
         root = QVBoxLayout(self)
-
-        # status
         self.status = QLabel("启动中…")
         self.status.setStyleSheet("color:#888;font-size:12px")
         root.addWidget(self.status)
 
-        # preview
         self.preview = QLabel()
         self.preview.setFixedSize(480, 320)
         self.preview.setStyleSheet("background:#080a10;border:1px solid #333;border-radius:8px")
         self.preview.setAlignment(Qt.AlignCenter)
         root.addWidget(self.preview, alignment=Qt.AlignHCenter)
 
-        # form
-        form = QFormLayout()
-        self.scene = QComboBox()
-        self.scene.addItem("Todoist 待办", "todo")
-        self.scene.addItem("时钟", "clock")
-        self.scene.setCurrentIndex(0 if cfg.scene == "todo" else 1)
-        self.scene.currentIndexChanged.connect(self._scene_changed)
-        form.addRow("画面", self.scene)
+        # playlist editor -------------------------------------------------
+        head = QHBoxLayout()
+        self.rotation = QCheckBox("轮播")
+        self.rotation.setChecked(cfg.rotation)
+        self.rotation.toggled.connect(self._apply)
+        head.addWidget(self.rotation)
+        hint = QLabel("按顺序播放；关闭轮播时只显示第一行")
+        hint.setStyleSheet("color:#777;font-size:11px")
+        head.addWidget(hint)
+        head.addStretch(1)
+        root.addLayout(head)
 
+        self.table = QTableWidget(0, 2)
+        self.table.setHorizontalHeaderLabels(["画面", "停留（秒）"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.table.setFixedHeight(150)
+        root.addWidget(self.table)
+
+        btns = QHBoxLayout()
+        self.add_btn = QPushButton("＋ 添加")
+        self.del_btn = QPushButton("删除")
+        self.up_btn = QPushButton("↑")
+        self.down_btn = QPushButton("↓")
+        self.add_btn.clicked.connect(self._add_row)
+        self.del_btn.clicked.connect(self._del_row)
+        self.up_btn.clicked.connect(lambda: self._move(-1))
+        self.down_btn.clicked.connect(lambda: self._move(1))
+        for b in (self.add_btn, self.del_btn, self.up_btn, self.down_btn):
+            btns.addWidget(b)
+        btns.addStretch(1)
+        root.addLayout(btns)
+
+        # form ------------------------------------------------------------
+        form = QFormLayout()
         row = QHBoxLayout()
         self.bright = QSlider(Qt.Horizontal)
         self.bright.setRange(0, 100)
@@ -109,13 +131,6 @@ class SettingsWindow(QWidget):
         tok_row.addWidget(self.token)
         tok_row.addWidget(self.test_btn)
         form.addRow("API Token", tok_row)
-
-        self.autostart = QCheckBox("开机自动启动")
-        self.autostart.setChecked(False)
-        self.autostart.setEnabled(False)
-        self.autostart.setToolTip("后续版本支持")
-        form.addRow("", self.autostart)
-
         root.addLayout(form)
 
         buttons = QHBoxLayout()
@@ -132,16 +147,89 @@ class SettingsWindow(QWidget):
         root.addLayout(buttons)
 
         self._tester = None
-        worker.status.connect(self.status.setText)
+        worker.status.connect(self._on_status)
         worker.frame.connect(self._on_frame)
+        worker.scene_changed.connect(self._on_scene)
+
+        for item in (cfg.playlist or [{"scene": "todo", "seconds": 30}]):
+            self._add_row(key=item.get("scene"), seconds=int(item.get("seconds", 30)), apply=False)
+        self._apply()
+
+    # -- playlist ------------------------------------------------------
+    def _rows(self) -> List[Dict]:
+        out = []
+        for r in range(self.table.rowCount()):
+            combo = self.table.cellWidget(r, 0)
+            spin = self.table.cellWidget(r, 1)
+            if combo and spin:
+                out.append({"scene": combo.currentData(), "seconds": spin.value()})
+        return out
+
+    def _add_row(self, key=None, seconds=30, apply=True, row=None) -> None:
+        if row is None:
+            row = self.table.rowCount()
+        self.table.insertRow(row)
+        combo = QComboBox()
+        for sc in scenes.all_scenes():
+            combo.addItem(sc.title, sc.key)
+        idx = combo.findData(key) if key else -1
+        combo.setCurrentIndex(idx if idx >= 0 else 0)
+        spin = QSpinBox()
+        spin.setRange(3, 3600)
+        spin.setValue(int(seconds))
+        spin.setSuffix(" 秒")
+        self.table.setCellWidget(row, 0, combo)
+        self.table.setCellWidget(row, 1, spin)
+        combo.currentIndexChanged.connect(lambda *_: self._apply())
+        spin.valueChanged.connect(lambda *_: self._apply())
+        if apply:
+            self._apply()
+
+    def _del_row(self) -> None:
+        row = self.table.currentRow()
+        if row < 0:
+            row = self.table.rowCount() - 1
+        if self.table.rowCount() > 1:
+            self.table.removeRow(row)
+            self._apply()
+
+    def _move(self, delta: int) -> None:
+        row = self.table.currentRow()
+        target = row + delta
+        if row < 0 or not (0 <= target < self.table.rowCount()):
+            return
+        rows = self._rows()
+        rows[row], rows[target] = rows[target], rows[row]
+        while self.table.rowCount():
+            self.table.removeRow(0)
+        for item in rows:
+            self._add_row(item["scene"], item["seconds"], apply=False)
+        self.table.selectRow(target)
+        self._apply()
+
+    def _apply(self) -> None:
+        rows = self._rows()
+        self.worker.set_playlist(rows, self.rotation.isChecked())
+        self.cfg.playlist = rows
+        self.cfg.rotation = self.rotation.isChecked()
 
     # -- slots ---------------------------------------------------------
     def _on_frame(self, qimg: QImage) -> None:
         self.preview.setPixmap(QPixmap.fromImage(qimg))
 
-    def _scene_changed(self, idx: int) -> None:
-        self.worker.set_scene(self.scene.itemData(idx))
-        self.cfg.scene = self.scene.itemData(idx)
+    def _on_status(self, text: str) -> None:
+        self._conn = text
+        self._refresh_status()
+
+    def _on_scene(self, title: str) -> None:
+        self._scene = title
+        self._refresh_status()
+
+    def _refresh_status(self) -> None:
+        parts = [self._conn]
+        if self._scene:
+            parts.append(f"正在显示：{self._scene}")
+        self.status.setText(" · ".join(parts))
 
     def _brightness_changed(self, value: int) -> None:
         self.bright_val.setText(f"{value}%")
@@ -168,16 +256,17 @@ class SettingsWindow(QWidget):
 
     def _save(self) -> None:
         self.cfg.token = self.token.text().strip()
-        self.cfg.scene = self.scene.currentData()
         self.cfg.brightness = self.bright.value()
         self.cfg.todo_refresh = self.refresh.value()
+        self.cfg.playlist = self._rows()
+        self.cfg.rotation = self.rotation.isChecked()
         self.cfg.paused = self.worker.paused
         self.cfg.save()
         self.worker.refresh_now()
         self.hint.setStyleSheet("color:#7d7")
         self.hint.setText("已保存")
 
-    def closeEvent(self, ev) -> None:  # keep living in the tray
+    def closeEvent(self, ev) -> None:
         ev.ignore()
         self.hide()
 
@@ -197,6 +286,7 @@ class Tray(QSystemTrayIcon):
 
         self.act_pause = QAction("暂停", menu)
         self.act_pause.setCheckable(True)
+        self.act_pause.setChecked(cfg.paused)
         self.act_pause.toggled.connect(self._toggle_pause)
         menu.addAction(self.act_pause)
 
@@ -205,7 +295,6 @@ class Tray(QSystemTrayIcon):
         for pct in (25, 50, 75, 100):
             a = QAction(f"{pct}%", bright)
             a.setCheckable(True)
-            a.setChecked(pct == 80)
             a.triggered.connect(lambda _=False, p=pct: self._set_bright(p))
             group.addAction(a)
             bright.addAction(a)

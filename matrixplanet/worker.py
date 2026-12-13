@@ -1,8 +1,9 @@
-"""Background render/send loop."""
+"""Background render/send loop with playlist rotation."""
 from __future__ import annotations
 
 import time
 from datetime import datetime
+from typing import Dict, List
 
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtGui import QImage
@@ -21,18 +22,22 @@ def to_qimage(img) -> QImage:
 class Worker(QThread):
     status = Signal(str)
     frame = Signal(QImage)
+    scene_changed = Signal(str)
     error = Signal(str)
 
     def __init__(self, cfg: Config) -> None:
         super().__init__()
         self.cfg = cfg
-        self.scene = cfg.scene
+        self.rotation = bool(cfg.rotation)
+        self.playlist: List[Dict] = list(cfg.playlist)
+        self.index = 0
         self.brightness = cfg.brightness
         self.refresh = max(10, int(cfg.todo_refresh))
         self.token = cfg.token
         self.paused = cfg.paused
         self._stop = False
-        self._force = False
+        self._force = True
+        self._scene_start = 0.0
         self._tasks = []
         self._todo_error = ""
         self._synced = ""
@@ -40,10 +45,13 @@ class Worker(QThread):
         self._reported_ok = False
 
     # -- ui thread API --------------------------------------------------
-    def set_scene(self, name: str) -> None:
-        if name != self.scene:
-            self.scene = name
-            self._force = True
+    def set_playlist(self, playlist: List[Dict], rotation: bool) -> None:
+        clean = [p for p in playlist if p.get("scene")]
+        self.playlist = clean or [{"scene": "todo", "seconds": 30}]
+        self.rotation = rotation
+        self.index = 0
+        self._scene_start = 0.0
+        self._force = True
 
     def set_brightness(self, value: int) -> None:
         self.brightness = value
@@ -52,6 +60,7 @@ class Worker(QThread):
         if token != self.token:
             self.token = token
             self._last_fetch = 0.0
+            self._force = True
 
     def set_refresh(self, seconds: int) -> None:
         self.refresh = max(10, int(seconds))
@@ -67,7 +76,13 @@ class Worker(QThread):
         self._stop = True
         self.wait(3000)
 
-    # -- data -----------------------------------------------------------
+    # -- helpers --------------------------------------------------------
+    @property
+    def current(self) -> Dict:
+        if not self.playlist:
+            return {"scene": "todo", "seconds": 30}
+        return self.playlist[self.index % len(self.playlist)]
+
     def _fetch(self) -> None:
         if not self.token:
             self._todo_error = "还没有配置 Todoist Token"
@@ -81,8 +96,20 @@ class Worker(QThread):
             self._todo_error = str(exc)
             self.error.emit(self._todo_error)
 
+    def _advance(self, now: float) -> None:
+        if not self.rotation or len(self.playlist) < 2:
+            return
+        if self._scene_start == 0.0:
+            self._scene_start = now
+            return
+        secs = max(3, int(self.current.get("seconds", 30)))
+        if now - self._scene_start >= secs:
+            self.index = (self.index + 1) % len(self.playlist)
+            self._scene_start = now
+            self._force = True
+
     # -- loop -----------------------------------------------------------
-    def run(self) -> None:  # noqa: C901
+    def run(self) -> None:
         dev = Device()
         prev = None
         applied_brightness = None
@@ -93,11 +120,9 @@ class Worker(QThread):
             if not dev.connected:
                 if not dev.open():
                     self.status.emit("未找到设备，等待中…")
-                    self._reported_ok = False
                     time.sleep(3)
                     continue
                 self.status.emit("已连接")
-                self._reported_ok = True
                 prev = None
                 applied_brightness = None
 
@@ -115,18 +140,24 @@ class Worker(QThread):
                     dev.heartbeat()
                     last_beat = now
 
-                interval = 1.0 if self.scene == "clock" else 10.0
-                if self._force or now - last_render >= interval:
-                    if self.scene == "todo" and (now - self._last_fetch >= self.refresh or self._force):
-                        self._fetch()
-                        self._last_fetch = now
-                        self._force = False
-                    img = (scenes.render_clock(datetime.now()) if self.scene == "clock"
-                           else scenes.render_todo(self._tasks, self._synced, self._todo_error))
-                    buf = to_buffer(img)
-                    prev = present(dev, prev, buf)
+                self._advance(now)
+                scene = scenes.get(self.current["scene"])
+                if scene.key != getattr(self, "_last_scene", None):
+                    self._last_scene = scene.key
+                    self.scene_changed.emit(scene.title)
+                    self._force = True
+
+                if scene.wants_todo and (now - self._last_fetch >= self.refresh or self._force):
+                    self._fetch()
+                    self._last_fetch = now
+
+                if self._force or now - last_render >= scene.interval:
+                    ctx = scenes.SceneContext(datetime.now(), self._tasks, self._synced, self._todo_error)
+                    img = scene.render(ctx)
+                    prev = present(dev, prev, to_buffer(img))
                     self.frame.emit(to_qimage(img))
                     last_render = now
+                    self._force = False
             except IOError as exc:
                 self.error.emit(str(exc))
                 dev.close()

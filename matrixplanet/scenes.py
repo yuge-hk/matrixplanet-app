@@ -29,7 +29,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional, Type
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from .feeds import moon as moon_feed
 from .feeds import nowplaying as np_feed
@@ -818,7 +818,8 @@ class NowPlayingScene(Scene):
             try:
                 art = _art_cache.get(np.art)
                 if art is None:
-                    art = Image.open(np.art).convert("RGB").resize((180, 180))
+                    art = ImageOps.fit(Image.open(np.art).convert("RGB"), (180, 180),
+                                       Image.LANCZOS)
                     _art_cache[np.art] = art
                 img.paste(art, (16, 54))
                 d.rectangle([16, 54, 195, 233], outline=(40, 42, 50))

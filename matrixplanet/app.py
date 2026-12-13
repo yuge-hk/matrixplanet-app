@@ -7,7 +7,7 @@ from PySide6.QtWidgets import QApplication
 
 from . import scenes
 from .config import Config, scenes_dir
-from .ui import SettingsWindow, Tray, app_icon
+from .ui import DARK_QSS, SettingsWindow, Tray, app_icon
 from .worker import Worker
 
 
@@ -16,6 +16,8 @@ def main() -> int:
     scenes.load_plugins(scenes_dir())
 
     app = QApplication(sys.argv)
+    app.setStyle("Fusion")
+    app.setStyleSheet(DARK_QSS)
     app.setApplicationName("MatrixPlanet")
     app.setQuitOnLastWindowClosed(False)
     app.setWindowIcon(app_icon())

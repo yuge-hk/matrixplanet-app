@@ -1,20 +1,67 @@
-"""Tray icon and settings window."""
+"""Tray icon and settings window (dark two-column layout)."""
 from __future__ import annotations
 
-from typing import Dict, List
+import time
+from pathlib import Path
+from typing import Dict, List, Optional
 
 from PIL import Image, ImageDraw, ImageFont
-from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtGui import QAction, QActionGroup, QIcon, QImage, QPixmap
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QHBoxLayout,
-                               QHeaderView, QLabel, QLineEdit, QMenu, QPushButton,
-                               QSlider, QSpinBox, QSystemTrayIcon, QTableWidget,
-                               QVBoxLayout, QWidget)
+from PySide6.QtCore import QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import (QAction, QActionGroup, QColor, QIcon, QImage, QPainter,
+                           QPixmap)
+from PySide6.QtWidgets import (QAbstractItemView, QStyle, QCheckBox, QFormLayout, QHBoxLayout,
+                               QLabel, QLineEdit, QListWidget, QMenu, QPushButton,
+                               QSlider, QSpinBox, QStyledItemDelegate, QSystemTrayIcon,
+                               QTabWidget, QVBoxLayout, QWidget)
 
 from . import scenes
 from .config import Config
 from .todoist import TodoistClient
 from .worker import Worker
+
+ASSETS = Path(__file__).parent / "assets"
+ACCENT = "#e44332"
+TEXT = "#e8e8ec"
+MUTED = "#9aa0b0"
+CARD = "#12141c"
+
+DARK_QSS = f"""
+QWidget {{ background:#0b0d14; color:{TEXT}; font-size:13px; }}
+QLabel[role="title"] {{ font-size:20px; font-weight:600; }}
+QLabel[role="pill"] {{ border-radius:9px; padding:3px 10px; font-size:12px; }}
+QLabel[role="muted"] {{ color:{MUTED}; }}
+QTabWidget::pane {{ border:1px solid #1e2230; border-radius:10px; top:-1px; }}
+QTabBar::tab {{ background:transparent; color:{MUTED}; padding:8px 16px; margin-right:4px; }}
+QTabBar::tab:selected {{ color:{TEXT}; border-bottom:2px solid {ACCENT}; }}
+QPushButton {{ background:#181b26; border:1px solid #262a3a; border-radius:7px; padding:7px 14px; }}
+QPushButton:hover {{ background:#202433; }}
+QPushButton:pressed {{ background:#2a2f41; }}
+QPushButton#primary {{ background:{ACCENT}; border:none; color:white; font-weight:600; }}
+QPushButton#primary:hover {{ background:#f05545; }}
+QPushButton#ghost {{ background:transparent; border:1px solid #262a3a; }}
+QLineEdit, QSpinBox, QComboBox {{ background:#11131b; border:1px solid #262a3a;
+  border-radius:7px; padding:6px 8px; selection-background-color:{ACCENT}; }}
+QLineEdit:focus, QSpinBox:focus, QComboBox:focus {{ border-color:#3a4055; }}
+QComboBox QAbstractItemView {{ background:#141722; border:1px solid #262a3a;
+  selection-background-color:#202433; }}
+QSlider::groove:horizontal {{ height:4px; background:#262a3a; border-radius:2px; }}
+QSlider::sub-page:horizontal {{ background:{ACCENT}; border-radius:2px; }}
+QSlider::handle:horizontal {{ background:{TEXT}; width:14px; margin:-6px 0;
+  border-radius:7px; }}
+QListWidget {{ background:transparent; border:none; outline:none; }}
+QListWidget::item {{ border:1px solid transparent; border-radius:8px; }}
+QListWidget::item:selected {{ background:#1a1e2b; border-color:#2a3046; }}
+QListWidget::item:hover {{ background:#151823; }}
+QMenu {{ background:#12141c; border:1px solid #262a3a; border-radius:8px; padding:6px; }}
+QMenu::item {{ padding:6px 18px; border-radius:6px; }}
+QMenu::item:selected {{ background:#202433; }}
+QScrollBar:vertical {{ background:transparent; width:8px; }}
+QScrollBar::handle:vertical {{ background:#2a2f41; border-radius:4px; min-height:24px; }}
+QCheckBox::indicator {{ width:16px; height:16px; border-radius:4px;
+  border:1px solid #3a4055; background:#11131b; }}
+QCheckBox::indicator:checked {{ background:{ACCENT}; border-color:{ACCENT};
+  image:url({ASSETS.as_posix()}/check.svg); }}
+"""
 
 
 def app_icon(size: int = 64) -> QIcon:
@@ -28,6 +75,77 @@ def app_icon(size: int = 64) -> QIcon:
     d.text((size * 0.18, size * 0.10), "M", font=f, fill=(255, 255, 255, 255))
     return QIcon(QPixmap.fromImage(
         QImage(img.tobytes(), size, size, size * 4, QImage.Format_RGBA8888).copy()))
+
+
+class Preview(QLabel):
+    """Keeps aspect ratio while the window resizes."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setMinimumSize(360, 240)
+        self.setAlignment(Qt.AlignCenter)
+        self.setStyleSheet("background:#06070b;border:1px solid #1e2230;border-radius:12px")
+        self._img: Optional[QImage] = None
+        self.setText("等待设备画面…")
+        self.setStyleSheet("background:#06070b;border:1px solid #1e2230;border-radius:12px;color:#3a4055")
+
+    def set_image(self, img: QImage) -> None:
+        if self.text():
+            self.setText("")
+        self._img = img
+        self._rescale()
+
+    def resizeEvent(self, ev) -> None:
+        super().resizeEvent(ev)
+        self._rescale()
+
+    def _rescale(self) -> None:
+        if self._img is None or self.width() < 40 or self.height() < 40:
+            return
+        pm = QPixmap.fromImage(self._img).scaled(
+            self.size() - QSize(10, 10), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        self.setPixmap(pm)
+
+
+class PlaylistDelegate(QStyledItemDelegate):
+    """Paints '≡ title        30s' and edits seconds on double click."""
+
+    def sizeHint(self, option, index) -> QSize:
+        return QSize(0, 38)
+
+    def paint(self, painter: QPainter, option, index) -> None:
+        data = index.data(Qt.UserRole) or {}
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        bg = QColor("#1a1e2b") if option.state & QStyle.State_Selected else QColor("#12141c")
+        if option.state & QStyle.State_MouseOver and not (option.state & QStyle.State_Selected):
+            bg = QColor("#161924")
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(bg)
+        painter.drawRoundedRect(option.rect.adjusted(0, 1, -1, -1), 8, 8)
+        rect = option.rect.adjusted(10, 0, -12, 0)
+        painter.setPen(QColor("#3a3f52"))
+        painter.drawText(rect, Qt.AlignVCenter | Qt.AlignLeft, "⋮⋮")
+        painter.setPen(QColor(TEXT))
+        painter.drawText(rect.adjusted(26, 0, -70, 0), Qt.AlignVCenter | Qt.AlignLeft,
+                         str(data.get("title", "")))
+        painter.setPen(QColor(MUTED))
+        painter.drawText(rect, Qt.AlignVCenter | Qt.AlignRight, f"{data.get('seconds', 30)} 秒")
+        painter.restore()
+
+    def createEditor(self, parent, option, index):
+        spin = QSpinBox(parent)
+        spin.setRange(3, 3600)
+        spin.setSuffix(" 秒")
+        return spin
+
+    def setEditorData(self, editor, index) -> None:
+        editor.setValue(int((index.data(Qt.UserRole) or {}).get("seconds", 30)))
+
+    def setModelData(self, editor, model, index) -> None:
+        data = dict(index.data(Qt.UserRole) or {})
+        data["seconds"] = editor.value()
+        model.setData(index, data, Qt.UserRole)
 
 
 class TokenTester(QThread):
@@ -52,223 +170,449 @@ class SettingsWindow(QWidget):
         self.cfg = cfg
         self.setWindowTitle("MatrixPlanet")
         self.setWindowIcon(app_icon())
-        self.setMinimumWidth(600)
+        self.resize(940, 600)
+        self.setMinimumSize(820, 540)
 
         self._conn = "启动中…"
         self._scene = ""
+        self._remaining = None
+        self._saving_guard = False
 
         root = QVBoxLayout(self)
-        self.status = QLabel("启动中…")
-        self.status.setStyleSheet("color:#888;font-size:12px")
-        root.addWidget(self.status)
+        root.setContentsMargins(18, 14, 18, 12)
+        root.setSpacing(12)
 
-        self.preview = QLabel()
-        self.preview.setFixedSize(480, 320)
-        self.preview.setStyleSheet("background:#080a10;border:1px solid #333;border-radius:8px")
-        self.preview.setAlignment(Qt.AlignCenter)
-        root.addWidget(self.preview, alignment=Qt.AlignHCenter)
-
-        # playlist editor -------------------------------------------------
+        # ---------------- header ----------------
         head = QHBoxLayout()
-        self.rotation = QCheckBox("轮播")
-        self.rotation.setChecked(cfg.rotation)
-        self.rotation.toggled.connect(self._apply)
-        head.addWidget(self.rotation)
-        hint = QLabel("按顺序播放；关闭轮播时只显示第一行")
-        hint.setStyleSheet("color:#777;font-size:11px")
-        head.addWidget(hint)
+        title = QLabel("MatrixPlanet")
+        title.setProperty("role", "title")
+        head.addWidget(title)
+        self.pill = QLabel("启动中")
+        self.pill.setProperty("role", "pill")
+        self._set_pill("#3a3f52", "启动中")
+        head.addSpacing(10)
+        head.addWidget(self.pill)
+        self.scene_label = QLabel("")
+        self.scene_label.setProperty("role", "muted")
+        head.addSpacing(8)
+        head.addWidget(self.scene_label)
         head.addStretch(1)
         root.addLayout(head)
 
-        self.table = QTableWidget(0, 2)
-        self.table.setHorizontalHeaderLabels(["画面", "停留（秒）"])
-        self.table.verticalHeader().setVisible(False)
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self.table.setFixedHeight(150)
-        root.addWidget(self.table)
+        # ---------------- body ----------------
+        body = QHBoxLayout()
+        body.setSpacing(16)
 
-        btns = QHBoxLayout()
-        self.add_btn = QPushButton("＋ 添加")
-        self.del_btn = QPushButton("删除")
-        self.up_btn = QPushButton("↑")
-        self.down_btn = QPushButton("↓")
-        self.add_btn.clicked.connect(self._add_row)
-        self.del_btn.clicked.connect(self._del_row)
-        self.up_btn.clicked.connect(lambda: self._move(-1))
-        self.down_btn.clicked.connect(lambda: self._move(1))
-        for b in (self.add_btn, self.del_btn, self.up_btn, self.down_btn):
-            btns.addWidget(b)
-        btns.addStretch(1)
-        root.addLayout(btns)
-
-        # form ------------------------------------------------------------
-        form = QFormLayout()
+        left = QVBoxLayout()
+        left.setSpacing(10)
+        self.preview = Preview()
+        left.addWidget(self.preview, 1)
         row = QHBoxLayout()
+        row.addWidget(QLabel("亮度"))
         self.bright = QSlider(Qt.Horizontal)
         self.bright.setRange(0, 100)
         self.bright.setValue(cfg.brightness)
         self.bright_val = QLabel(f"{cfg.brightness}%")
+        self.bright_val.setProperty("role", "muted")
+        self.bright_val.setFixedWidth(40)
         self.bright.valueChanged.connect(self._brightness_changed)
-        row.addWidget(self.bright)
+        row.addWidget(self.bright, 1)
         row.addWidget(self.bright_val)
-        form.addRow("亮度", row)
+        left.addLayout(row)
 
-        self.refresh = QSpinBox()
-        self.refresh.setRange(10, 3600)
-        self.refresh.setValue(cfg.todo_refresh)
-        self.refresh.setSuffix(" 秒")
-        self.refresh.valueChanged.connect(lambda v: self.worker.set_refresh(v))
-        form.addRow("Todoist 刷新", self.refresh)
+        quick = QHBoxLayout()
+        self.refresh_btn = QPushButton("立即刷新")
+        self.refresh_btn.clicked.connect(self._refresh_now)
+        self.pause_btn = QPushButton("暂停")
+        self.pause_btn.setCheckable(True)
+        self.pause_btn.setChecked(cfg.paused)
+        self.pause_btn.toggled.connect(self._toggle_pause)
+        quick.addWidget(self.refresh_btn)
+        quick.addWidget(self.pause_btn)
+        quick.addStretch(1)
+        left.addLayout(quick)
+        body.addLayout(left, 3)
 
-        tok_row = QHBoxLayout()
-        self.token = QLineEdit(cfg.token)
-        self.token.setEchoMode(QLineEdit.Password)
-        self.token.setPlaceholderText("Todoist → 设置 → 集成 → 开发者 → API Token")
-        self.token.textChanged.connect(lambda t: self.worker.set_token(t.strip()))
-        self.test_btn = QPushButton("测试")
-        self.test_btn.clicked.connect(self._test_token)
-        tok_row.addWidget(self.token)
-        tok_row.addWidget(self.test_btn)
-        form.addRow("API Token", tok_row)
-        root.addLayout(form)
+        # right: tabs
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self._build_frames_tab(), "画面")
+        self.tabs.addTab(self._build_device_tab(), "设备")
+        self.tabs.addTab(self._build_account_tab(), "账号")
+        body.addWidget(self.tabs, 2)
+        root.addLayout(body, 1)
 
-        buttons = QHBoxLayout()
-        self.hint = QLabel("")
-        self.hint.setStyleSheet("color:#7d7")
+        # ---------------- footer ----------------
+        foot = QHBoxLayout()
+        self.saved = QLabel("")
+        self.saved.setProperty("role", "muted")
+        foot.addWidget(self.saved)
+        foot.addStretch(1)
+        self.autostart = QCheckBox("开机自启")
+        self.autostart.setEnabled(False)
+        self.autostart.setToolTip("后续版本支持")
+        foot.addWidget(self.autostart)
         self.save_btn = QPushButton("保存")
-        self.save_btn.clicked.connect(self._save)
-        self.close_btn = QPushButton("关闭窗口")
-        self.close_btn.clicked.connect(self.hide)
-        buttons.addWidget(self.hint)
-        buttons.addStretch(1)
-        buttons.addWidget(self.save_btn)
-        buttons.addWidget(self.close_btn)
-        root.addLayout(buttons)
+        self.save_btn.setObjectName("primary")
+        self.save_btn.clicked.connect(self._save_now)
+        self.quit_btn = QPushButton("退出")
+        self.quit_btn.setObjectName("ghost")
+        self.quit_btn.clicked.connect(self._quit)
+        foot.addWidget(self.save_btn)
+        foot.addWidget(self.quit_btn)
+        root.addLayout(foot)
 
+        # ---------------- wiring ----------------
         self._tester = None
+        self._autosave = QTimer(self)
+        self._autosave.setSingleShot(True)
+        self._autosave.setInterval(600)
+        self._autosave.timeout.connect(self._autosave_now)
+
+        self._ticker = QTimer(self)
+        self._ticker.setInterval(1000)
+        self._ticker.timeout.connect(self._tick)
+        self._ticker.start()
+
         worker.status.connect(self._on_status)
-        worker.frame.connect(self._on_frame)
+        worker.frame.connect(self.preview.set_image)
         worker.scene_changed.connect(self._on_scene)
 
         for item in (cfg.playlist or [{"scene": "todo", "seconds": 30}]):
-            self._add_row(key=item.get("scene"), seconds=int(item.get("seconds", 30)), apply=False)
+            self._append(item.get("scene"), int(item.get("seconds", 30)))
+        self._recalc_total()
+        self._apply(live=False)
+
+    # ------------------------------------------------------------------
+    # tabs
+    # ------------------------------------------------------------------
+    def _build_frames_tab(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(10)
+
+        top = QHBoxLayout()
+        self.rotation = QCheckBox("轮播")
+        self.rotation.setChecked(self.cfg.rotation)
+        self.rotation.toggled.connect(self._apply)
+        top.addWidget(self.rotation)
+        self.total = QLabel("")
+        self.total.setProperty("role", "muted")
+        top.addStretch(1)
+        top.addWidget(self.total)
+        lay.addLayout(top)
+
+        self.list = QListWidget(self)
+        self.list.setItemDelegate(PlaylistDelegate(self.list))
+        self.list.setDragDropMode(QAbstractItemView.InternalMove)
+        self.list.setDefaultDropAction(Qt.MoveAction)
+        self.list.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
+        self.list.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.list.setSpacing(2)
+        self.list.model().rowsMoved.connect(lambda *_: self._apply())
+        self.list.itemChanged.connect(lambda *_: self._apply())
+        lay.addWidget(self.list, 1)
+
+        btns = QHBoxLayout()
+        self.add_btn = QPushButton("＋ 添加画面")
+        self.add_btn.setMenu(self._add_menu())
+        self.del_btn = QPushButton("删除")
+        self.del_btn.setObjectName("ghost")
+        self.del_btn.clicked.connect(self._remove_selected)
+        btns.addWidget(self.add_btn)
+        btns.addWidget(self.del_btn)
+        btns.addStretch(1)
+        lay.addLayout(btns)
+
+        hint = QLabel("拖拽排序 · 双击改秒数 · 关闭轮播只显示第一行")
+        hint.setProperty("role", "muted")
+        lay.addWidget(hint)
+        return w
+
+    def _add_menu(self) -> QMenu:
+        menu = QMenu(self)
+        builtin_keys = {"todo", "clock"}
+        groups = {"内置": [], "插件": []}
+        for sc in scenes.all_scenes():
+            groups["内置" if sc.key in builtin_keys else "插件"].append(sc)
+        for name, items in groups.items():
+            if not items:
+                continue
+            menu.addSection(name)
+            for sc in items:
+                act = menu.addAction(sc.title)
+                act.triggered.connect(lambda _=False, k=sc.key: self._add_scene(k))
+        return menu
+
+    def _build_device_tab(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(14, 12, 14, 12)
+        form = QFormLayout()
+        self.dev_state = QLabel("—")
+        self.dev_id = QLabel("—")
+        self.dev_rate = QLabel("USB 全速 · 12 Mb/s")
+        self.dev_size = QLabel("320×480 · RGB565")
+        form.addRow("状态", self.dev_state)
+        form.addRow("设备", self.dev_id)
+        form.addRow("链路", self.dev_rate)
+        form.addRow("显存", self.dev_size)
+        lay.addLayout(form)
+
+        row = QHBoxLayout()
+        self.reconnect_btn = QPushButton("重新连接")
+        self.reconnect_btn.clicked.connect(self.worker.reconnect)
+        self.reset_bright = QPushButton("亮度恢复 80%")
+        self.reset_bright.setObjectName("ghost")
+        self.reset_bright.clicked.connect(lambda: self.bright.setValue(80))
+        row.addWidget(self.reconnect_btn)
+        row.addWidget(self.reset_bright)
+        row.addStretch(1)
+        lay.addLayout(row)
+        lay.addStretch(1)
+
+        tip = QLabel("拔插屏幕后会自动重连；长时间无响应可点“重新连接”。")
+        tip.setWordWrap(True)
+        tip.setProperty("role", "muted")
+        lay.addWidget(tip)
+        return w
+
+    def _build_account_tab(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(14, 12, 14, 12)
+        form = QFormLayout()
+
+        tok = QHBoxLayout()
+        self.token = QLineEdit(self.cfg.token)
+        self.token.setEchoMode(QLineEdit.Password)
+        self.token.setPlaceholderText("Todoist → 设置 → 集成 → 开发者 → API Token")
+        self.token.textChanged.connect(self._token_changed)
+        self.eye = QPushButton("显示")
+        self.eye.setObjectName("ghost")
+        self.eye.setCheckable(True)
+        self.eye.setFixedWidth(56)
+        self.eye.toggled.connect(
+            lambda on: self.token.setEchoMode(QLineEdit.Normal if on else QLineEdit.Password))
+        tok.addWidget(self.token, 1)
+        tok.addWidget(self.eye)
+        form.addRow("API Token", tok)
+
+        act = QHBoxLayout()
+        self.test_btn = QPushButton("测试连接")
+        self.test_btn.clicked.connect(self._test_token)
+        self.open_btn = QPushButton("打开获取页面")
+        self.open_btn.setObjectName("ghost")
+        self.open_btn.clicked.connect(self._open_token_page)
+        self.clear_btn = QPushButton("清除")
+        self.clear_btn.setObjectName("ghost")
+        self.clear_btn.clicked.connect(self._clear_token)
+        act.addWidget(self.test_btn)
+        act.addWidget(self.open_btn)
+        act.addWidget(self.clear_btn)
+        act.addStretch(1)
+        form.addRow("", act)
+
+        self.refresh = QSpinBox()
+        self.refresh.setRange(10, 3600)
+        self.refresh.setValue(self.cfg.todo_refresh)
+        self.refresh.setSuffix(" 秒")
+        self.refresh.valueChanged.connect(self._refresh_changed)
+        form.addRow("刷新间隔", self.refresh)
+        lay.addLayout(form)
+
+        self.account_hint = QLabel("Token 只保存在本机配置文件（权限 600）。")
+        self.account_hint.setWordWrap(True)
+        self.account_hint.setProperty("role", "muted")
+        lay.addWidget(self.account_hint)
+        lay.addStretch(1)
+        return w
+
+    # ------------------------------------------------------------------
+    # playlist
+    # ------------------------------------------------------------------
+    def _append(self, key: Optional[str], seconds: int) -> None:
+        sc = scenes.get(key or "todo")
+        item = QListWidgetItem_(sc.title, sc.key, seconds)
+        self._saving_guard = True
+        self.list.addItem(item)
+        self._saving_guard = False
+
+    def _add_scene(self, key: str) -> None:
+        sec = 30 if key == "todo" else 10
+        self._append(key, sec)
+        self._recalc_total()
         self._apply()
 
-    # -- playlist ------------------------------------------------------
+    def _remove_selected(self) -> None:
+        if self.list.count() <= 1:
+            return
+        row = self.list.currentRow()
+        if row < 0:
+            row = self.list.count() - 1
+        self.list.takeItem(row)
+        self._recalc_total()
+        self._apply()
+
     def _rows(self) -> List[Dict]:
         out = []
-        for r in range(self.table.rowCount()):
-            combo = self.table.cellWidget(r, 0)
-            spin = self.table.cellWidget(r, 1)
-            if combo and spin:
-                out.append({"scene": combo.currentData(), "seconds": spin.value()})
+        for i in range(self.list.count()):
+            data = self.list.item(i).data(Qt.UserRole) or {}
+            out.append({"scene": data.get("key"), "seconds": int(data.get("seconds", 30))})
         return out
 
-    def _add_row(self, key=None, seconds=30, apply=True, row=None) -> None:
-        if row is None:
-            row = self.table.rowCount()
-        self.table.insertRow(row)
-        combo = QComboBox()
-        for sc in scenes.all_scenes():
-            combo.addItem(sc.title, sc.key)
-        idx = combo.findData(key) if key else -1
-        combo.setCurrentIndex(idx if idx >= 0 else 0)
-        spin = QSpinBox()
-        spin.setRange(3, 3600)
-        spin.setValue(int(seconds))
-        spin.setSuffix(" 秒")
-        self.table.setCellWidget(row, 0, combo)
-        self.table.setCellWidget(row, 1, spin)
-        combo.currentIndexChanged.connect(lambda *_: self._apply())
-        spin.valueChanged.connect(lambda *_: self._apply())
-        if apply:
-            self._apply()
+    def _recalc_total(self) -> None:
+        total = sum(r["seconds"] for r in self._rows())
+        self.total.setText(f"一轮 {total} 秒")
 
-    def _del_row(self) -> None:
-        row = self.table.currentRow()
-        if row < 0:
-            row = self.table.rowCount() - 1
-        if self.table.rowCount() > 1:
-            self.table.removeRow(row)
-            self._apply()
-
-    def _move(self, delta: int) -> None:
-        row = self.table.currentRow()
-        target = row + delta
-        if row < 0 or not (0 <= target < self.table.rowCount()):
+    def _apply(self, live: bool = True) -> None:
+        if self._saving_guard:
             return
+        self._recalc_total()
         rows = self._rows()
-        rows[row], rows[target] = rows[target], rows[row]
-        while self.table.rowCount():
-            self.table.removeRow(0)
-        for item in rows:
-            self._add_row(item["scene"], item["seconds"], apply=False)
-        self.table.selectRow(target)
-        self._apply()
-
-    def _apply(self) -> None:
-        rows = self._rows()
-        self.worker.set_playlist(rows, self.rotation.isChecked())
+        if live:
+            self.worker.set_playlist(rows, self.rotation.isChecked())
         self.cfg.playlist = rows
         self.cfg.rotation = self.rotation.isChecked()
+        self._touch()
 
-    # -- slots ---------------------------------------------------------
-    def _on_frame(self, qimg: QImage) -> None:
-        self.preview.setPixmap(QPixmap.fromImage(qimg))
+    # ------------------------------------------------------------------
+    # settings
+    # ------------------------------------------------------------------
+    def _token_changed(self, text: str) -> None:
+        self.worker.set_token(text.strip())
+        self.cfg.token = text.strip()
+        self._touch()
 
-    def _on_status(self, text: str) -> None:
-        self._conn = text
-        self._refresh_status()
-
-    def _on_scene(self, title: str) -> None:
-        self._scene = title
-        self._refresh_status()
-
-    def _refresh_status(self) -> None:
-        parts = [self._conn]
-        if self._scene:
-            parts.append(f"正在显示：{self._scene}")
-        self.status.setText(" · ".join(parts))
+    def _refresh_changed(self, value: int) -> None:
+        self.worker.set_refresh(value)
+        self.cfg.todo_refresh = value
+        self._touch()
 
     def _brightness_changed(self, value: int) -> None:
         self.bright_val.setText(f"{value}%")
         self.worker.set_brightness(value)
         self.cfg.brightness = value
+        self._touch()
 
+    def _toggle_pause(self, paused: bool) -> None:
+        self.worker.set_paused(paused)
+        self.pause_btn.setText("继续" if paused else "暂停")
+        self.cfg.paused = paused
+        self._touch()
+
+    def _refresh_now(self) -> None:
+        self.worker.refresh_now()
+        self.saved.setText("正在刷新…")
+
+    # ------------------------------------------------------------------
+    # autosave
+    # ------------------------------------------------------------------
+    def _touch(self) -> None:
+        self._autosave.start()
+
+    def _autosave_now(self) -> None:
+        try:
+            self.cfg.save()
+            self.saved.setText("已自动保存 " + time.strftime("%H:%M:%S"))
+        except Exception as exc:
+            self.saved.setText(f"保存失败：{exc}")
+
+    def _save_now(self) -> None:
+        self.cfg.save()
+        self.worker.refresh_now()
+        self.saved.setText("已保存 " + time.strftime("%H:%M:%S"))
+
+    # ------------------------------------------------------------------
+    # worker signals
+    # ------------------------------------------------------------------
+    def _on_status(self, text: str) -> None:
+        self._conn = text
+        if "未找到" in text:
+            self._set_pill("#e44332", "未找到设备")
+        elif "中断" in text:
+            self._set_pill("#c9972b", "重连中")
+        elif "已连接" in text:
+            self._set_pill("#28a06a", "已连接")
+            self.dev_state.setText("已连接")
+            if self.worker.device_pid:
+                self.dev_id.setText(f"1209:{self.worker.device_pid:04X}")
+        else:
+            self._set_pill("#3a3f52", text)
+        self._refresh_scene_label()
+
+    def _on_scene(self, title: str) -> None:
+        self._scene = title
+        self._refresh_scene_label()
+
+    def _tick(self) -> None:
+        title, remain = self.worker.snapshot()
+        self._scene = title or self._scene
+        self._remaining = remain
+        self._refresh_scene_label()
+
+    def _refresh_scene_label(self) -> None:
+        if not self._scene:
+            return
+        if self._remaining is None:
+            self.scene_label.setText(f"正在显示：{self._scene}")
+        else:
+            self.scene_label.setText(f"正在显示：{self._scene} · {self._remaining}s 后切换")
+
+    def _set_pill(self, color: str, text: str) -> None:
+        self.pill.setText("● " + text)
+        self.pill.setStyleSheet(
+            f"background:{color}22;color:{color};border-radius:9px;padding:3px 10px;font-size:12px")
+
+    # ------------------------------------------------------------------
+    # account actions
+    # ------------------------------------------------------------------
     def _test_token(self) -> None:
         token = self.token.text().strip()
         if not token:
-            self.hint.setStyleSheet("color:#f88")
-            self.hint.setText("先填 Token")
+            self._hint(False, "先填 Token")
             return
         self.test_btn.setEnabled(False)
-        self.hint.setStyleSheet("color:#888")
-        self.hint.setText("测试中…")
+        self._hint(None, "测试中…")
         self._tester = TokenTester(token)
         self._tester.done.connect(self._test_done)
         self._tester.start()
 
     def _test_done(self, ok: bool, msg: str) -> None:
         self.test_btn.setEnabled(True)
-        self.hint.setStyleSheet("color:#7d7" if ok else "color:#f88")
-        self.hint.setText(msg)
+        self._hint(ok, msg)
+        if ok:
+            self.worker.refresh_now()
 
-    def _save(self) -> None:
-        self.cfg.token = self.token.text().strip()
-        self.cfg.brightness = self.bright.value()
-        self.cfg.todo_refresh = self.refresh.value()
-        self.cfg.playlist = self._rows()
-        self.cfg.rotation = self.rotation.isChecked()
-        self.cfg.paused = self.worker.paused
-        self.cfg.save()
-        self.worker.refresh_now()
-        self.hint.setStyleSheet("color:#7d7")
-        self.hint.setText("已保存")
+    def _hint(self, ok: Optional[bool], msg: str) -> None:
+        color = MUTED if ok is None else ("#7ddc9a" if ok else "#ff8a80")
+        self.account_hint.setStyleSheet(f"color:{color}")
+        self.account_hint.setText(msg)
+
+    def _open_token_page(self) -> None:
+        from PySide6.QtGui import QDesktopServices
+        from PySide6.QtCore import QUrl
+        QDesktopServices.openUrl(QUrl("https://app.todoist.com/app/settings/integrations/developer"))
+
+    def _clear_token(self) -> None:
+        self.token.clear()
+
+    def _quit(self) -> None:
+        self.worker.stop()
+        from PySide6.QtWidgets import QApplication
+        QApplication.quit()
 
     def closeEvent(self, ev) -> None:
         ev.ignore()
         self.hide()
+
+
+def QListWidgetItem_(title: str, key: str, seconds: int):
+    from PySide6.QtWidgets import QListWidgetItem
+    item = QListWidgetItem()
+    item.setData(Qt.UserRole, {"key": key, "title": title, "seconds": seconds})
+    item.setFlags(item.flags() | Qt.ItemIsEditable)
+    return item
 
 
 class Tray(QSystemTrayIcon):
@@ -280,6 +624,15 @@ class Tray(QSystemTrayIcon):
         self.setToolTip("MatrixPlanet")
 
         menu = QMenu()
+        self.act_scene = QAction("正在显示：—", menu)
+        self.act_scene.setEnabled(False)
+        menu.addAction(self.act_scene)
+
+        act_next = QAction("下一屏", menu)
+        act_next.triggered.connect(worker.next_scene)
+        menu.addAction(act_next)
+        menu.addSeparator()
+
         act_show = QAction("设置…", menu)
         act_show.triggered.connect(self._show)
         menu.addAction(act_show)
@@ -305,11 +658,21 @@ class Tray(QSystemTrayIcon):
 
         menu.addSeparator()
         act_quit = QAction("退出", menu)
-        act_quit.triggered.connect(self._quit)
+        act_quit.triggered.connect(window._quit)
         menu.addAction(act_quit)
 
         self.setContextMenu(menu)
         self.activated.connect(self._activated)
+        self._timer = QTimer(self)
+        self._timer.setInterval(1000)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start()
+
+    def _tick(self) -> None:
+        title, remain = self.worker.snapshot()
+        if title:
+            suffix = f" · {remain}s" if remain is not None else ""
+            self.act_scene.setText(f"正在显示：{title}{suffix}")
 
     def _show(self) -> None:
         self.window.show()
@@ -323,13 +686,7 @@ class Tray(QSystemTrayIcon):
     def _toggle_pause(self, paused: bool) -> None:
         self.worker.set_paused(paused)
         self.act_pause.setText("继续" if paused else "暂停")
+        self.window.pause_btn.setChecked(paused)
 
     def _set_bright(self, pct: int) -> None:
-        self.worker.set_brightness(pct)
         self.window.bright.setValue(pct)
-
-    def _quit(self) -> None:
-        self.worker.stop()
-        self.hide()
-        from PySide6.QtWidgets import QApplication
-        QApplication.quit()

@@ -65,6 +65,7 @@ class Device:
     def __init__(self) -> None:
         self._lib = _lib()
         self.handle = None
+        self.pid = None
         self._lock = threading.RLock()
         self._closed = False
 
@@ -77,6 +78,7 @@ class Device:
                 h = self._lib.libusb_open_device_with_vid_pid(None, VID, pid)
                 if h:
                     self.handle = h
+                    self.pid = pid
                     self._lib.libusb_set_auto_detach_kernel_driver(ctypes.c_void_p(h), 1)
                     if self._lib.libusb_claim_interface(ctypes.c_void_p(h), 0) == 0:
                         return True

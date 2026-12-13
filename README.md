@@ -6,6 +6,8 @@ Windows / Linux，通过 libusb 直接驱动 CH552 方案的 320×480 小屏（�
 
 ![预览](docs/preview.png)
 
+![设置界面](docs/ui.png)
+
 ## 功能
 
 * **Todoist 今日视图**：逾期 + 今天，按紧急程度排序，显示项目、时间、优先级

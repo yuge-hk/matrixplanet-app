@@ -43,6 +43,8 @@ class Worker(QThread):
         self._synced = ""
         self._last_fetch = 0.0
         self._reported_ok = False
+        self._reconnect = False
+        self.device_pid = None
 
     # -- ui thread API --------------------------------------------------
     def set_playlist(self, playlist: List[Dict], rotation: bool) -> None:
@@ -71,6 +73,26 @@ class Worker(QThread):
     def refresh_now(self) -> None:
         self._last_fetch = 0.0
         self._force = True
+
+    def reconnect(self) -> None:
+        self._reconnect = True
+
+    def next_scene(self) -> None:
+        if len(self.playlist) > 1:
+            self.index = (self.index + 1) % len(self.playlist)
+            self._scene_start = time.time()
+            self._force = True
+
+    def snapshot(self):
+        """(scene title, remaining seconds) for the header."""
+        try:
+            scene = scenes.get(self.current["scene"])
+            if not self.rotation or len(self.playlist) < 2 or not self._scene_start:
+                return scene.title, None
+            secs = max(3, int(self.current.get("seconds", 30)))
+            return scene.title, max(0, int(secs - (time.time() - self._scene_start)))
+        except Exception:
+            return "", None
 
     def stop(self) -> None:
         self._stop = True
@@ -117,12 +139,19 @@ class Worker(QThread):
         last_beat = 0.0
 
         while not self._stop:
+            if self._reconnect and dev.connected:
+                dev.close()
+                prev = None
+                applied_brightness = None
+                self._reconnect = False
+
             if not dev.connected:
                 if not dev.open():
                     self.status.emit("未找到设备，等待中…")
                     time.sleep(3)
                     continue
                 self.status.emit("已连接")
+                self.device_pid = dev.pid
                 prev = None
                 applied_brightness = None
 

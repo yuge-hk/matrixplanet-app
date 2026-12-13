@@ -50,12 +50,26 @@ class Worker(QThread):
 
     # -- ui thread API --------------------------------------------------
     def set_playlist(self, playlist: List[Dict], rotation: bool) -> None:
+        current = self.current.get("scene") if self.playlist else None
         clean = [p for p in playlist if p.get("scene")]
         self.playlist = clean or [{"scene": "todo", "seconds": 30}]
         self.rotation = rotation
-        # rotation off means "show the first entry only"
-        self.index = 0
-        self._scene_start = 0.0
+
+        if not rotation:
+            # rotation off means "show the first entry only"
+            self.index = 0
+            self._scene_start = 0.0
+        else:
+            # keep showing the same scene while the user edits the playlist
+            idx = next((i for i, p in enumerate(self.playlist)
+                        if p.get("scene") == current), None)
+            if idx is None:
+                self.index = min(self.index, len(self.playlist) - 1)
+                self._scene_start = 0.0
+            else:
+                self.index = idx
+                if self._scene_start == 0.0:
+                    self._scene_start = time.time()
         self._force = True
 
     def set_brightness(self, value: int) -> None:

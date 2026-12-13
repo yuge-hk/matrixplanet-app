@@ -11,7 +11,7 @@ from PySide6.QtGui import QImage
 
 from . import scenes
 from .config import Config
-from .core import Device, present, to_buffer
+from .core import Device, to_buffer, transition
 from .todoist import TodoistClient, TodoistError
 
 
@@ -33,6 +33,7 @@ class Worker(QThread):
         self.playlist: List[Dict] = list(cfg.playlist)
         self.index = 0
         self.brightness = cfg.brightness
+        self.transition = cfg.transition
         self.refresh = max(10, int(cfg.todo_refresh))
         self.token = cfg.token
         self.paused = cfg.paused
@@ -75,6 +76,9 @@ class Worker(QThread):
                 if self._scene_start == 0.0:
                     self._scene_start = time.time()
         self._force = True
+
+    def set_transition(self, mode: str) -> None:
+        self.transition = mode
 
     def set_brightness(self, value: int) -> None:
         if value != self.brightness:
@@ -233,7 +237,7 @@ class Worker(QThread):
                     ctx = scenes.SceneContext(datetime.now(), self._tasks, self._synced,
                                               self._todo_error, settings, syncing=self._fetching)
                     img = scenes.dim(scene.render(ctx), self.brightness)
-                    prev = present(dev, prev, to_buffer(img))
+                    prev = transition(dev, prev, to_buffer(img), self.transition)
                     self.frame.emit(to_qimage(img))
                     last_render = now
                     self._force = False

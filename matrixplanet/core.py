@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
+import random
 import threading
+import time
 from typing import Optional, Tuple
 
 from PIL import Image, ImageChops
@@ -203,7 +205,7 @@ THRESHOLD = 6
 
 
 def dirty_rects(a: Image.Image, b: Image.Image, cell: int = CELL,
-                threshold: int = THRESHOLD) -> list:
+                threshold: int = THRESHOLD, gap: int = 0, pad: int = 0) -> list:
     """Grid-diff two frames; return merged rectangles (x, y, w, h) in pixels."""
     diff = ImageChops.difference(a.convert("RGB"), b.convert("RGB"))
     r, g, bl = diff.split()
@@ -214,9 +216,19 @@ def dirty_rects(a: Image.Image, b: Image.Image, cell: int = CELL,
     px = small.load()
 
     def runs(row: int):
+        on_cells = [px[c, row] > 0 for c in range(cols)]
+        if gap:
+            closed = list(on_cells)
+            for c in range(cols):
+                if not on_cells[c]:
+                    for k in range(1, gap + 1):
+                        if c + k < cols and on_cells[c + k]:
+                            for j in range(c, c + k):
+                                closed[j] = True
+                            break
+            on_cells = closed
         out, start = [], None
-        for c in range(cols):
-            on = px[c, row] > 0
+        for c, on in enumerate(on_cells):
             if on and start is None:
                 start = c
             elif not on and start is not None:
@@ -239,11 +251,60 @@ def dirty_rects(a: Image.Image, b: Image.Image, cell: int = CELL,
     for run, top in active.items():
         rects.append((run[0] * cell, top * cell,
                       (run[1] - run[0]) * cell, (rows - top) * cell))
+    if pad:
+        padded = []
+        for x, y, w, h in rects:
+            x0, y0 = max(0, x - pad), max(0, y - pad)
+            x1 = min(a.width, x + w + pad)
+            y1 = min(a.height, y + h + pad)
+            padded.append((x0, y0, x1 - x0, y1 - y0))
+        rects = padded
     return rects
 
 
+MODE_GRID = "grid"
+MODE_FINE = "fine"
+MODE_REPLACE = "replace"
+MODE_FADE = "fade"
+MODE_DISSOLVE = "dissolve"
+
+MODES = {
+    MODE_GRID: {"cell": 16, "gap": 0, "pad": 0},
+    MODE_FINE: {"cell": 8, "gap": 0, "pad": 0},
+    MODE_REPLACE: {"cell": 24, "gap": 0, "pad": 0},
+}
+
+
+def transition(dev: Device, prev: Optional[Image.Image], cur: Image.Image,
+               mode: str = MODE_GRID, full_ratio: float = 0.7) -> Image.Image:
+    """Grid diff + an optional transition style."""
+    if mode == MODE_FADE:
+        return present(dev, prev, cur, full_ratio, fade=True)
+    cfg = MODES.get(mode, MODES[MODE_GRID])
+    rects = dirty_rects(prev, cur, cfg["cell"], THRESHOLD, cfg["gap"], cfg["pad"]) \
+        if prev is not None and prev.size == cur.size else None
+    if rects is None:
+        dev.send_full(to565(cur))
+        return cur
+    if not rects:
+        return cur
+    area = sum(w * h for _, _, w, h in rects)
+    if area > full_ratio * cur.width * cur.height:
+        dev.send_full(to565(cur))
+        return cur
+    if mode == MODE_DISSOLVE:
+        random.shuffle(rects)
+        for x, y, w, h in rects:
+            dev.send_region(to565(cur.crop((x, y, x + w, y + h))), x, y, w, h)
+            time.sleep(0.003)
+    else:
+        for x, y, w, h in rects:
+            dev.send_region(to565(cur.crop((x, y, x + w, y + h))), x, y, w, h)
+    return cur
+
+
 def present(dev: Device, prev: Optional[Image.Image], cur: Image.Image,
-            full_ratio: float = 0.7) -> Image.Image:
+            full_ratio: float = 0.7, fade: bool = False) -> Image.Image:
     """Send only changed grid cells (falls back to a full frame for big changes)."""
     if prev is None or prev.size != cur.size:
         dev.send_full(to565(cur))
@@ -254,7 +315,12 @@ def present(dev: Device, prev: Optional[Image.Image], cur: Image.Image,
     area = sum(w * h for _, _, w, h in rects)
     if area > full_ratio * cur.width * cur.height:
         dev.send_full(to565(cur))
-    else:
+        return cur
+    if fade:
+        mid = Image.blend(prev, cur, 0.55)
         for x, y, w, h in rects:
-            dev.send_region(to565(cur.crop((x, y, x + w, y + h))), x, y, w, h)
+            dev.send_region(to565(mid.crop((x, y, x + w, y + h))), x, y, w, h)
+        time.sleep(0.04)
+    for x, y, w, h in rects:
+        dev.send_region(to565(cur.crop((x, y, x + w, y + h))), x, y, w, h)
     return cur

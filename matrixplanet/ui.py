@@ -606,6 +606,21 @@ class SettingsWindow(QWidget):
         lay.setContentsMargins(14, 12, 14, 12)
         lay.setSpacing(10)
 
+        form = QFormLayout()
+        self.transition = QComboBox()
+        for value, label in (("grid", "网格（默认）"), ("fine", "细网格"),
+                             ("replace", "整体替换"), ("fade", "淡入"),
+                             ("dissolve", "溶解")):
+            self.transition.addItem(label, value)
+        idx = self.transition.findData(self.cfg.transition)
+        self.transition.setCurrentIndex(idx if idx >= 0 else 0)
+        self.transition.currentIndexChanged.connect(self._transition_changed)
+        form.addRow("切换动效", self.transition)
+        hint = QLabel("只影响场景切换；画面内的数字更新不变")
+        hint.setProperty("role", "muted")
+        form.addRow("", hint)
+        lay.addLayout(form)
+
         self.autostart = QCheckBox("开机自动启动")
         self.autostart.setChecked(autostart.enabled())
         self.autostart.toggled.connect(self._toggle_autostart)
@@ -856,6 +871,12 @@ class SettingsWindow(QWidget):
         self.show()
         self.raise_()
         self.activateWindow()
+
+    def _transition_changed(self, *_) -> None:
+        mode = self.transition.currentData()
+        self.cfg.transition = mode
+        self.worker.set_transition(mode)
+        self._touch()
 
     def _toggle_autostart(self, on: bool) -> None:
         ok = autostart.set_enabled(on)

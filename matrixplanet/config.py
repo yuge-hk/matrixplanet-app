@@ -45,6 +45,7 @@ class Config:
     scene_settings: Dict[str, Dict] = field(default_factory=dict)
     paused: bool = False
     onboarded: bool = False
+    transition: str = "grid"
 
     @classmethod
     def load(cls) -> "Config":

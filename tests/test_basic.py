@@ -37,6 +37,29 @@ class FrameTests(unittest.TestCase):
             self.assertLessEqual(x + w, a.width)
             self.assertLessEqual(y + h, a.height)
 
+    def test_transition_modes(self):
+        class Fake:
+            def __init__(self):
+                self.frames = 0
+                self.regions = 0
+
+            def send_full(self, data):
+                self.frames += 1
+
+            def send_region(self, data, x, y, w, h):
+                self.regions += 1
+
+        a = core.to_buffer(scenes.render_clock())
+        b = core.to_buffer(scenes.render_todo([], "同步"))
+        for mode in ("grid", "fine", "replace", "dissolve"):
+            dev = Fake()
+            core.transition(dev, a, b, mode)
+            self.assertGreater(dev.regions, 0)
+        dev = Fake()
+        core.transition(dev, a, b, "fade")
+        rects = core.dirty_rects(a, b, 16)
+        self.assertEqual(dev.regions, 2 * len(rects))
+
     def test_dim(self):
         img = scenes.render_clock()
         full = sum(img.convert("L").getdata())

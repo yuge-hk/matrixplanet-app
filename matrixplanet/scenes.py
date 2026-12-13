@@ -18,7 +18,9 @@ settings window automatically.
 from __future__ import annotations
 
 import importlib.util
+import re
 import sys
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -26,6 +28,7 @@ from typing import Dict, List, Optional, Type
 
 from PIL import Image, ImageDraw, ImageFont
 
+from .quotes import QuoteService
 from .todoist import Task
 
 W, H = 480, 320
@@ -102,6 +105,7 @@ class SceneContext:
     tasks: List[Task] = field(default_factory=list)
     synced: str = ""
     todo_error: str = ""
+    settings: Dict = field(default_factory=dict)
 
 
 class Scene:
@@ -109,6 +113,7 @@ class Scene:
     title = ""
     interval = 5.0          # seconds between redraws while visible
     wants_todo = False      # worker should keep Todoist data fresh
+    settings: List[Dict] = []   # user-editable fields, see settings dialog
 
     def render(self, ctx: SceneContext) -> Image.Image:  # pragma: no cover
         raise NotImplementedError
@@ -116,6 +121,7 @@ class Scene:
 
 _REGISTRY: Dict[str, Scene] = {}
 _ORDER: List[str] = []
+_SETTINGS: Dict[str, Dict] = {}
 
 
 def register(cls: Type[Scene]) -> Type[Scene]:
@@ -134,6 +140,28 @@ def get(key: str) -> Scene:
 
 def all_scenes() -> List[Scene]:
     return [_REGISTRY[k] for k in _ORDER if k in _REGISTRY]
+
+
+def scene_defaults(scene: Scene) -> Dict:
+    return {f["key"]: f.get("default") for f in scene.settings}
+
+
+def get_settings(key: str) -> Dict:
+    scene = _REGISTRY.get(key)
+    base = scene_defaults(scene) if scene else {}
+    base.update(_SETTINGS.get(key, {}))
+    return base
+
+
+def set_settings(key: str, values: Dict) -> None:
+    _SETTINGS[key] = dict(values)
+
+
+def public_settings(key: str) -> Dict:
+    """Settings safe to persist (secret fields stay in the keychain)."""
+    scene = _REGISTRY.get(key)
+    secret = {f["key"] for f in scene.settings if f.get("secret")} if scene else set()
+    return {k: v for k, v in get_settings(key).items() if k not in secret}
 
 
 def load_plugins(directory: Path) -> List[str]:
@@ -220,6 +248,12 @@ class TodoScene(Scene):
     title = "Todoist 待办"
     interval = 5.0
     wants_todo = True
+    settings = [
+        {"key": "token", "label": "API Token", "type": "password", "secret": True,
+         "default": "", "help": "Todoist → 设置 → 集成 → 开发者"},
+        {"key": "refresh", "label": "刷新间隔", "type": "int", "default": 60,
+         "min": 10, "max": 3600, "suffix": "秒"},
+    ]
 
     def render(self, ctx: SceneContext) -> Image.Image:
         return render_todo(ctx.tasks, ctx.synced, ctx.todo_error, ctx.now)
@@ -233,3 +267,82 @@ class ClockScene(Scene):
 
     def render(self, ctx: SceneContext) -> Image.Image:
         return render_clock(ctx.now)
+
+@register
+class StockScene(Scene):
+    key = "stock"
+    title = "行情"
+    interval = 1.0
+    settings = [
+        {"key": "watchlist", "label": "自选代码", "type": "text",
+         "default": "sh600519, hk00700, usAAPL, crypto:BTC",
+         "help": "A股 sh600519 / 港股 hk00700 / 美股 usAAPL / 加密 crypto:BTC，逗号分隔"},
+        {"key": "proxy", "label": "Binance 代理", "type": "text", "default": "",
+         "help": "如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080（留空直连）"},
+        {"key": "refresh", "label": "行情刷新", "type": "int", "default": 15,
+         "min": 5, "max": 300, "suffix": "秒"},
+        {"key": "page_seconds", "label": "翻页间隔", "type": "int", "default": 8,
+         "min": 3, "max": 60, "suffix": "秒"},
+        {"key": "red_up", "label": "红涨绿跌", "type": "bool", "default": True},
+    ]
+
+    def __init__(self) -> None:
+        self._svc = None
+
+    def _service(self, proxy: str, ttl: int):
+        if self._svc is None or self._svc.proxy != proxy or self._svc.ttl != ttl:
+            self._svc = QuoteService(proxy=proxy, ttl=ttl)
+        return self._svc
+
+    def render(self, ctx: SceneContext) -> Image.Image:
+        st = ctx.settings
+        watch = [x for x in re.split(r"[,，\s]+", str(st.get("watchlist", ""))) if x]
+        proxy = str(st.get("proxy", "")).strip()
+        ttl = max(5, int(st.get("refresh", 15)))
+        page_secs = max(3, int(st.get("page_seconds", 8)))
+        red_up = bool(st.get("red_up", True))
+        up_color = RED if red_up else GREEN
+        down_color = GREEN if red_up else RED
+
+        img = canvas()
+        d = ImageDraw.Draw(img)
+
+        page = int(time.time() / page_secs)
+        rows, pages, errors = [], 1, []
+        if watch:
+            try:
+                rows, pages, errors = self._service(proxy, ttl).page(watch, page, 4)
+            except Exception as exc:
+                errors = [str(exc)]
+
+        header(d, "MARKET", f"{page % pages + 1}/{pages}")
+
+        if not watch:
+            d.text((24, 120), "还没有自选", font=font(26), fill=MUTED)
+            d.text((24, 160), "右键 → 画面设置，填入代码", font=font(18), fill=DIM)
+        elif not rows:
+            d.text((24, 120), "行情加载中…" if not errors else "行情获取失败",
+                   font=font(24), fill=MUTED if not errors else RED)
+            if errors:
+                d.text((24, 156), ellipsize(d, errors[0], W - 48, font(15)),
+                       font=font(15), fill=DIM)
+        else:
+            y = 58
+            for q in rows:
+                color = up_color if q.pct >= 0 else down_color
+                d.text((16, y), ellipsize(d, q.name, 210, font(21)), font=font(21), fill=FG)
+                d.text((16, y + 25), q.symbol.replace("crypto:", ""), font=font(13), fill=DIM)
+                price = f"{q.price:,.2f}"
+                d.text((464 - d.textlength(price, font=font(22)), y), price,
+                       font=font(22), fill=FG)
+                pct = f"{q.pct:+.2f}%"
+                d.text((464 - d.textlength(pct, font=font(15)), y + 26), pct,
+                       font=font(15), fill=color)
+                y += 52
+
+        foot = "延时行情 · 仅供参考"
+        if errors:
+            foot = "部分数据失败 · " + errors[0][:18]
+        footer(d, foot, f"{len(watch)} 个 · {ttl}s")
+        return img
+

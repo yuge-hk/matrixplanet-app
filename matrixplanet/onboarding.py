@@ -91,7 +91,7 @@ class Onboarding(QDialog):
         title.setProperty("role", "title")
         lay.addWidget(title)
         lay.addWidget(QLabel("在 Todoist 设置里生成 API Token，粘贴到这里："))
-        self.token = QLineEdit(self.cfg.token)
+        self.token = QLineEdit(self.window.token)
         self.token.setEchoMode(QLineEdit.Password)
         self.token.setPlaceholderText("粘贴 API Token")
         lay.addWidget(self.token)
@@ -174,7 +174,9 @@ class Onboarding(QDialog):
         if not token:
             self.account_hint.setText("没有 Token 也可以，之后再填")
             return
-        self.window.token.setText(token)
+        values = dict(scenes.get_settings("todo"))
+        values["token"] = token
+        self.window.apply_scene_settings("todo", values)
 
     def _test(self) -> None:
         token = self.token.text().strip()

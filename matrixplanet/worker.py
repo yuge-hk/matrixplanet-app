@@ -79,6 +79,12 @@ class Worker(QThread):
     def reconnect(self) -> None:
         self._reconnect = True
 
+    def set_current(self, row: int) -> None:
+        if 0 <= row < len(self.playlist):
+            self.index = row
+            self._scene_start = time.time()
+            self._force = True
+
     def next_scene(self) -> None:
         if len(self.playlist) > 1:
             self.index = (self.index + 1) % len(self.playlist)
@@ -184,7 +190,8 @@ class Worker(QThread):
                     self._last_fetch = now
 
                 if self._force or now - last_render >= scene.interval:
-                    ctx = scenes.SceneContext(datetime.now(), self._tasks, self._synced, self._todo_error)
+                    ctx = scenes.SceneContext(datetime.now(), self._tasks, self._synced,
+                                              self._todo_error, scenes.get_settings(scene.key))
                     img = scenes.dim(scene.render(ctx), self.brightness)
                     prev = present(dev, prev, to_buffer(img))
                     self.frame.emit(to_qimage(img))

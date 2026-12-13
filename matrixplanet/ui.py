@@ -9,12 +9,13 @@ from PIL import Image, ImageDraw, ImageFont
 from PySide6.QtCore import QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (QAction, QActionGroup, QColor, QIcon, QImage, QKeySequence,
                            QPainter, QPixmap, QShortcut)
-from PySide6.QtWidgets import (QAbstractItemView, QStyle, QCheckBox, QFormLayout, QHBoxLayout,
-                               QLabel, QLineEdit, QListWidget, QMenu, QPushButton,
-                               QSlider, QSpinBox, QStyledItemDelegate, QSystemTrayIcon,
-                               QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QFormLayout,
+                               QHBoxLayout, QLabel, QLineEdit, QListWidget, QMenu,
+                               QPushButton, QSlider, QSpinBox, QStyle,
+                               QStyledItemDelegate, QSystemTrayIcon, QTabWidget,
+                               QVBoxLayout, QWidget)
 
-from . import autostart, scenes, secrets_store
+from . import __version__, autostart, scenes, secrets_store
 from .config import Config
 from .todoist import TodoistClient
 from .worker import Worker
@@ -83,16 +84,13 @@ def app_icon(size: int = 64, paused: bool = False) -> QIcon:
 
 
 class Preview(QLabel):
-    """Keeps aspect ratio while the window resizes."""
-
     def __init__(self) -> None:
         super().__init__()
         self.setMinimumSize(360, 240)
         self.setAlignment(Qt.AlignCenter)
-        self.setStyleSheet("background:#06070b;border:1px solid #1e2230;border-radius:12px")
-        self._img: Optional[QImage] = None
         self.setText("等待设备画面…")
         self.setStyleSheet("background:#06070b;border:1px solid #1e2230;border-radius:12px;color:#3a4055")
+        self._img: Optional[QImage] = None
 
     def set_image(self, img: QImage) -> None:
         if self.text():
@@ -113,8 +111,6 @@ class Preview(QLabel):
 
 
 class PlaylistDelegate(QStyledItemDelegate):
-    """Paints '≡ title        30s' and edits seconds on double click."""
-
     def sizeHint(self, option, index) -> QSize:
         return QSize(0, 38)
 
@@ -138,20 +134,6 @@ class PlaylistDelegate(QStyledItemDelegate):
         painter.drawText(rect, Qt.AlignVCenter | Qt.AlignRight, f"{data.get('seconds', 30)} 秒")
         painter.restore()
 
-    def createEditor(self, parent, option, index):
-        spin = QSpinBox(parent)
-        spin.setRange(3, 3600)
-        spin.setSuffix(" 秒")
-        return spin
-
-    def setEditorData(self, editor, index) -> None:
-        editor.setValue(int((index.data(Qt.UserRole) or {}).get("seconds", 30)))
-
-    def setModelData(self, editor, model, index) -> None:
-        data = dict(index.data(Qt.UserRole) or {})
-        data["seconds"] = editor.value()
-        model.setData(index, data, Qt.UserRole)
-
 
 class TokenTester(QThread):
     done = Signal(bool, str)
@@ -168,6 +150,105 @@ class TokenTester(QThread):
             self.done.emit(False, str(exc)[:120])
 
 
+class SceneSettingsDialog(QDialog):
+    """Auto-generated form from ``Scene.settings``."""
+
+    def __init__(self, window: "SettingsWindow", scene, values: Dict) -> None:
+        super().__init__(window)
+        self.window = window
+        self.scene = scene
+        self.setWindowTitle(f"{scene.title} · 画面设置")
+        self.setWindowIcon(app_icon())
+        self.setMinimumWidth(460)
+        self._tester = None
+        self._editors = {}
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 18, 20, 16)
+        form = QFormLayout()
+        form.setSpacing(10)
+
+        for f in scene.settings:
+            key, kind = f["key"], f.get("type", "text")
+            val = values.get(key, f.get("default"))
+            if kind == "bool":
+                w = QCheckBox()
+                w.setChecked(bool(val))
+            elif kind == "int":
+                w = QSpinBox()
+                w.setRange(int(f.get("min", 0)), int(f.get("max", 9999)))
+                w.setSuffix(f.get("suffix", ""))
+                w.setValue(int(val or 0))
+            else:
+                w = QLineEdit(str(val or ""))
+                if kind == "password":
+                    w.setEchoMode(QLineEdit.Password)
+            self._editors[key] = w
+            form.addRow(f.get("label", key), w)
+            if f.get("help"):
+                hint = QLabel(f["help"])
+                hint.setProperty("role", "muted")
+                hint.setWordWrap(True)
+                form.addRow("", hint)
+
+        root.addLayout(form)
+
+        if scene.key == "todo":
+            row = QHBoxLayout()
+            self.test_btn = QPushButton("测试连接")
+            self.test_btn.clicked.connect(self._test)
+            self.test_hint = QLabel("")
+            self.test_hint.setProperty("role", "muted")
+            row.addWidget(self.test_btn)
+            row.addWidget(self.test_hint, 1)
+            root.addLayout(row)
+
+        gap = QLabel(f"密钥存储：{secrets_store.backend_label()}")
+        gap.setProperty("role", "muted")
+        root.addWidget(gap)
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        cancel = QPushButton("取消")
+        cancel.setObjectName("ghost")
+        cancel.clicked.connect(self.reject)
+        ok = QPushButton("保存")
+        ok.setObjectName("primary")
+        ok.clicked.connect(self._accept)
+        btns.addWidget(cancel)
+        btns.addWidget(ok)
+        root.addLayout(btns)
+
+    def _values(self) -> Dict:
+        out = {}
+        for f in self.scene.settings:
+            key, kind = f["key"], f.get("type", "text")
+            w = self._editors[key]
+            out[key] = w.isChecked() if kind == "bool" else (w.value() if kind == "int" else w.text().strip())
+        return out
+
+    def _test(self) -> None:
+        token = self._editors.get("token")
+        value = token.text().strip() if token else ""
+        if not value:
+            self.test_hint.setText("先填 Token")
+            return
+        self.test_btn.setEnabled(False)
+        self.test_hint.setText("测试中…")
+        self._tester = TokenTester(value)
+        self._tester.done.connect(self._test_done)
+        self._tester.start()
+
+    def _test_done(self, ok: bool, msg: str) -> None:
+        self.test_btn.setEnabled(True)
+        self.test_hint.setStyleSheet("color:#7ddc9a" if ok else "color:#ff8a80")
+        self.test_hint.setText(("✓ " if ok else "✕ ") + msg)
+
+    def _accept(self) -> None:
+        self.window.apply_scene_settings(self.scene.key, self._values())
+        self.accept()
+
+
 class SettingsWindow(QWidget):
     def __init__(self, worker: Worker, cfg: Config) -> None:
         super().__init__()
@@ -178,19 +259,18 @@ class SettingsWindow(QWidget):
         self.resize(940, 600)
         self.setMinimumSize(820, 540)
 
+        self.token = cfg.token
+        self._token_in_keychain = bool(self.token) and secrets_store.available() \
+            and secrets_store.get("todo.token") == self.token
         self._conn = "启动中…"
         self._scene = ""
         self._remaining = None
         self._saving_guard = False
-        self._saved_token = cfg.token
-        self._token_in_keychain = bool(cfg.token) and secrets_store.available() \
-            and secrets_store.get() == cfg.token
 
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 14, 18, 12)
         root.setSpacing(12)
 
-        # ---------------- header ----------------
         head = QHBoxLayout()
         title = QLabel("MatrixPlanet")
         title.setProperty("role", "title")
@@ -207,10 +287,8 @@ class SettingsWindow(QWidget):
         head.addStretch(1)
         root.addLayout(head)
 
-        # ---------------- body ----------------
         body = QHBoxLayout()
         body.setSpacing(16)
-
         left = QVBoxLayout()
         left.setSpacing(10)
         self.preview = Preview()
@@ -220,8 +298,9 @@ class SettingsWindow(QWidget):
         self.banner.setVisible(False)
         self.banner.setWordWrap(True)
         self.banner.setTextFormat(Qt.RichText)
-        self.banner.linkActivated.connect(lambda _: self.tabs.setCurrentIndex(2))
+        self.banner.linkActivated.connect(lambda _: self.tabs.setCurrentIndex(0))
         left.addWidget(self.banner)
+
         row = QHBoxLayout()
         row.addWidget(QLabel("亮度"))
         self.bright = QSlider(Qt.Horizontal)
@@ -249,24 +328,18 @@ class SettingsWindow(QWidget):
         left.addLayout(quick)
         body.addLayout(left, 3)
 
-        # right: tabs
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_frames_tab(), "画面")
         self.tabs.addTab(self._build_device_tab(), "设备")
-        self.tabs.addTab(self._build_account_tab(), "账号")
+        self.tabs.addTab(self._build_general_tab(), "通用")
         body.addWidget(self.tabs, 2)
         root.addLayout(body, 1)
 
-        # ---------------- footer ----------------
         foot = QHBoxLayout()
         self.saved = QLabel("")
         self.saved.setProperty("role", "muted")
         foot.addWidget(self.saved)
         foot.addStretch(1)
-        self.autostart = QCheckBox("开机自启")
-        self.autostart.setChecked(autostart.enabled())
-        self.autostart.toggled.connect(self._toggle_autostart)
-        foot.addWidget(self.autostart)
         self.save_btn = QPushButton("保存")
         self.save_btn.setObjectName("primary")
         self.save_btn.clicked.connect(self._save_now)
@@ -277,7 +350,6 @@ class SettingsWindow(QWidget):
         foot.addWidget(self.quit_btn)
         root.addLayout(foot)
 
-        # ---------------- wiring ----------------
         self._tester = None
         self._autosave = QTimer(self)
         self._autosave.setSingleShot(True)
@@ -297,6 +369,7 @@ class SettingsWindow(QWidget):
             self._append(item.get("scene"), int(item.get("seconds", 30)))
         self._recalc_total()
         self._apply(live=False)
+        self.worker.set_token(self.token)
         self._update_banner()
 
         QShortcut(QKeySequence.Preferences, self, activated=self._show_self)
@@ -327,11 +400,13 @@ class SettingsWindow(QWidget):
         self.list.setItemDelegate(PlaylistDelegate(self.list))
         self.list.setDragDropMode(QAbstractItemView.InternalMove)
         self.list.setDefaultDropAction(Qt.MoveAction)
-        self.list.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
+        self.list.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.list.setSelectionMode(QAbstractItemView.SingleSelection)
         self.list.setSpacing(2)
+        self.list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self._context_menu)
+        self.list.itemDoubleClicked.connect(lambda item: self._open_settings(self.list.row(item)))
         self.list.model().rowsMoved.connect(lambda *_: self._apply())
-        self.list.itemChanged.connect(lambda *_: self._apply())
         lay.addWidget(self.list, 1)
 
         btns = QHBoxLayout()
@@ -345,14 +420,14 @@ class SettingsWindow(QWidget):
         btns.addStretch(1)
         lay.addLayout(btns)
 
-        hint = QLabel("拖拽排序 · 双击改秒数 · 关闭轮播只显示第一行")
+        hint = QLabel("拖拽排序 · 右键设置 / 设为当前显示 · 双击打开设置")
         hint.setProperty("role", "muted")
         lay.addWidget(hint)
         return w
 
     def _add_menu(self) -> QMenu:
         menu = QMenu(self)
-        builtin_keys = {"todo", "clock"}
+        builtin_keys = {"todo", "clock", "stock"}
         groups = {"内置": [], "插件": []}
         for sc in scenes.all_scenes():
             groups["内置" if sc.key in builtin_keys else "插件"].append(sc)
@@ -372,12 +447,10 @@ class SettingsWindow(QWidget):
         form = QFormLayout()
         self.dev_state = QLabel("—")
         self.dev_id = QLabel("—")
-        self.dev_rate = QLabel("USB 全速 · 12 Mb/s")
-        self.dev_size = QLabel("320×480 · RGB565")
         form.addRow("状态", self.dev_state)
         form.addRow("设备", self.dev_id)
-        form.addRow("链路", self.dev_rate)
-        form.addRow("显存", self.dev_size)
+        form.addRow("链路", QLabel("USB 全速 · 12 Mb/s"))
+        form.addRow("显存", QLabel("320×480 · RGB565"))
         lay.addLayout(form)
 
         row = QHBoxLayout()
@@ -386,12 +459,8 @@ class SettingsWindow(QWidget):
         self.reset_bright = QPushButton("亮度恢复 80%")
         self.reset_bright.setObjectName("ghost")
         self.reset_bright.clicked.connect(lambda: self.bright.setValue(80))
-        self.onboard_btn = QPushButton("重新运行引导")
-        self.onboard_btn.setObjectName("ghost")
-        self.onboard_btn.clicked.connect(lambda: self.maybe_onboard(force=True))
         row.addWidget(self.reconnect_btn)
         row.addWidget(self.reset_bright)
-        row.addWidget(self.onboard_btn)
         row.addStretch(1)
         lay.addLayout(row)
         lay.addStretch(1)
@@ -402,63 +471,42 @@ class SettingsWindow(QWidget):
         lay.addWidget(tip)
         return w
 
-    def _build_account_tab(self) -> QWidget:
+    def _build_general_tab(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
         lay.setContentsMargins(14, 12, 14, 12)
-        form = QFormLayout()
+        lay.setSpacing(10)
 
-        tok = QHBoxLayout()
-        self.token = QLineEdit(self.cfg.token)
-        self.token.setEchoMode(QLineEdit.Password)
-        self.token.setPlaceholderText("Todoist → 设置 → 集成 → 开发者 → API Token")
-        self.token.textChanged.connect(self._token_changed)
-        self.eye = QPushButton("显示")
-        self.eye.setObjectName("ghost")
-        self.eye.setCheckable(True)
-        self.eye.setFixedWidth(56)
-        self.eye.toggled.connect(
-            lambda on: self.token.setEchoMode(QLineEdit.Normal if on else QLineEdit.Password))
-        tok.addWidget(self.token, 1)
-        tok.addWidget(self.eye)
-        form.addRow("API Token", tok)
+        self.autostart = QCheckBox("开机自动启动")
+        self.autostart.setChecked(autostart.enabled())
+        self.autostart.toggled.connect(self._toggle_autostart)
+        lay.addWidget(self.autostart)
 
-        act = QHBoxLayout()
-        self.test_btn = QPushButton("测试连接")
-        self.test_btn.clicked.connect(self._test_token)
-        self.open_btn = QPushButton("打开获取页面")
-        self.open_btn.setObjectName("ghost")
-        self.open_btn.clicked.connect(self._open_token_page)
-        self.clear_btn = QPushButton("清除")
-        self.clear_btn.setObjectName("ghost")
-        self.clear_btn.clicked.connect(self._clear_token)
-        act.addWidget(self.test_btn)
-        act.addWidget(self.open_btn)
-        act.addWidget(self.clear_btn)
-        act.addStretch(1)
-        form.addRow("", act)
+        self.storage = QLabel("密钥存储：" + secrets_store.backend_label())
+        self.storage.setProperty("role", "muted")
+        self.storage.setWordWrap(True)
+        lay.addWidget(self.storage)
 
-        self.refresh = QSpinBox()
-        self.refresh.setRange(10, 3600)
-        self.refresh.setValue(self.cfg.todo_refresh)
-        self.refresh.setSuffix(" 秒")
-        self.refresh.valueChanged.connect(self._refresh_changed)
-        form.addRow("刷新间隔", self.refresh)
-        lay.addLayout(form)
+        self.onboard_btn = QPushButton("重新运行引导")
+        self.onboard_btn.setObjectName("ghost")
+        self.onboard_btn.clicked.connect(lambda: self.maybe_onboard(force=True))
+        lay.addWidget(self.onboard_btn, alignment=Qt.AlignLeft)
 
-        self.account_hint = QLabel("Token 只保存在本机配置文件（权限 600）。")
-        self.account_hint.setWordWrap(True)
-        self.account_hint.setProperty("role", "muted")
-        lay.addWidget(self.account_hint)
         lay.addStretch(1)
+        about = QLabel(f"MatrixPlanet v{__version__} · 仅展示，不写回 Todoist")
+        about.setProperty("role", "muted")
+        about.setWordWrap(True)
+        lay.addWidget(about)
         return w
 
     # ------------------------------------------------------------------
     # playlist
     # ------------------------------------------------------------------
     def _append(self, key: Optional[str], seconds: int) -> None:
+        from PySide6.QtWidgets import QListWidgetItem
         sc = scenes.get(key or "todo")
-        item = QListWidgetItem_(sc.title, sc.key, seconds)
+        item = QListWidgetItem()
+        item.setData(Qt.UserRole, {"key": sc.key, "title": sc.title, "seconds": seconds})
         self._saving_guard = True
         self.list.addItem(item)
         self._saving_guard = False
@@ -487,8 +535,7 @@ class SettingsWindow(QWidget):
         return out
 
     def _recalc_total(self) -> None:
-        total = sum(r["seconds"] for r in self._rows())
-        self.total.setText(f"一轮 {total} 秒")
+        self.total.setText(f"一轮 {sum(r['seconds'] for r in self._rows())} 秒")
 
     def _apply(self, live: bool = True) -> None:
         if self._saving_guard:
@@ -501,20 +548,109 @@ class SettingsWindow(QWidget):
         self.cfg.rotation = self.rotation.isChecked()
         self._touch()
 
+    def _set_seconds(self, row: int, seconds: int) -> None:
+        item = self.list.item(row)
+        if not item:
+            return
+        data = dict(item.data(Qt.UserRole) or {})
+        data["seconds"] = seconds
+        item.setData(Qt.UserRole, data)
+        self._apply()
+
+    def _copy_row(self, row: int) -> None:
+        data = dict(self.list.item(row).data(Qt.UserRole) or {})
+        self._append(data.get("key"), int(data.get("seconds", 30)))
+        self._apply()
+
+    def _move_row(self, row: int, delta: int) -> None:
+        target = row + delta
+        if not (0 <= target < self.list.count()):
+            return
+        rows = self._rows()
+        rows[row], rows[target] = rows[target], rows[row]
+        self._saving_guard = True
+        self.list.clear()
+        for r in rows:
+            self._append(r["scene"], r["seconds"])
+        self._saving_guard = False
+        self.list.setCurrentRow(target)
+        self._apply()
+
+    def _set_current(self, row: int) -> None:
+        self.worker.set_current(row)
+
+    def _context_menu(self, pos) -> None:
+        item = self.list.itemAt(pos)
+        if not item:
+            return
+        row = self.list.row(item)
+        data = item.data(Qt.UserRole) or {}
+        menu = QMenu(self)
+
+        act = menu.addAction("画面设置…")
+        act.triggered.connect(lambda: self._open_settings(row))
+        act = menu.addAction("设为当前显示")
+        act.triggered.connect(lambda: self._set_current(row))
+
+        secs = menu.addMenu("停留时间")
+        current = int(data.get("seconds", 30))
+        for s in (5, 10, 15, 30, 60, 120):
+            a = secs.addAction(f"{s} 秒")
+            a.setCheckable(True)
+            a.setChecked(s == current)
+            a.triggered.connect(lambda _=False, v=s: self._set_seconds(row, v))
+
+        menu.addSeparator()
+        act = menu.addAction("复制一份")
+        act.triggered.connect(lambda: self._copy_row(row))
+        act = menu.addAction("上移")
+        act.triggered.connect(lambda: self._move_row(row, -1))
+        act = menu.addAction("下移")
+        act.triggered.connect(lambda: self._move_row(row, 1))
+        act = menu.addAction("删除")
+        act.triggered.connect(self._remove_selected)
+        menu.exec(self.list.viewport().mapToGlobal(pos))
+
+    def _open_settings(self, row: int) -> None:
+        item = self.list.item(row)
+        if not item:
+            return
+        key = (item.data(Qt.UserRole) or {}).get("key")
+        scene = scenes.get(key)
+        values = scenes.get_settings(scene.key)
+        if scene.key == "todo":
+            values["token"] = self.token
+        SceneSettingsDialog(self, scene, values).exec()
+
     # ------------------------------------------------------------------
-    # settings
+    # scene settings
     # ------------------------------------------------------------------
-    def _token_changed(self, text: str) -> None:
-        self.worker.set_token(text.strip())
-        self.cfg.token = text.strip()
+    def apply_scene_settings(self, key: str, values: Dict) -> None:
+        values = dict(values)
+        if key == "todo":
+            token = values.pop("token", "")
+            self.token = token
+            if token and secrets_store.available() and secrets_store.set("todo.token", token):
+                self._token_in_keychain = True
+            else:
+                self._token_in_keychain = False
+            self.worker.set_token(token)
+            if "refresh" in values:
+                self.cfg.todo_refresh = int(values["refresh"])
+                self.worker.set_refresh(int(values["refresh"]))
+        scenes.set_settings(key, values)
+        self._collect_scene_settings()
+        self.worker.refresh_now()
         self._touch()
         self._update_banner()
 
-    def _refresh_changed(self, value: int) -> None:
-        self.worker.set_refresh(value)
-        self.cfg.todo_refresh = value
-        self._touch()
+    def _collect_scene_settings(self) -> None:
+        self.cfg.scene_settings = {sc.key: scenes.public_settings(sc.key)
+                                   for sc in scenes.all_scenes()}
 
+    # ------------------------------------------------------------------
+    # settings
+    # ------------------------------------------------------------------
     def _brightness_changed(self, value: int) -> None:
         self.bright_val.setText(f"{value}%")
         self.worker.set_brightness(value)
@@ -537,30 +673,23 @@ class SettingsWindow(QWidget):
     def _touch(self) -> None:
         self._autosave.start()
 
+    def _sync_cfg(self) -> None:
+        self.cfg.token = "" if self._token_in_keychain else self.token
+        self._collect_scene_settings()
+
     def _autosave_now(self) -> None:
-        self._persist_token()
         try:
+            self._sync_cfg()
             self.cfg.save()
             self.saved.setText("已自动保存 " + time.strftime("%H:%M:%S"))
         except Exception as exc:
             self.saved.setText(f"保存失败：{exc}")
 
     def _save_now(self) -> None:
-        self._persist_token()
+        self._sync_cfg()
         self.cfg.save()
         self.worker.refresh_now()
         self.saved.setText("已保存 " + time.strftime("%H:%M:%S"))
-
-    def _persist_token(self) -> None:
-        token = self.token.text().strip()
-        if token != self._saved_token:
-            self._saved_token = token
-            self._token_in_keychain = bool(token) and secrets_store.available() \
-                and secrets_store.set(token)
-        if token and not self._token_in_keychain:
-            self.cfg.token = token       # fallback: plain config (mode 600)
-        else:
-            self.cfg.token = ""          # keychain owns it
 
     def apply_playlist(self, rows: List[Dict], rotation: bool = True) -> None:
         self.rotation.setChecked(rotation)
@@ -594,9 +723,8 @@ class SettingsWindow(QWidget):
             self.saved.setText("开机自启设置失败")
 
     def _update_banner(self) -> None:
-        token = self.token.text().strip()
-        if not token:
-            self.banner.setText('还没连接 Todoist · <a href="acc" style="color:#e0b45a">去账号页设置</a>')
+        if not self.token:
+            self.banner.setText('还没连接 Todoist · <a href="cfg" style="color:#e0b45a">右键画面 → 画面设置</a>')
             self.banner.setStyleSheet("background:#2a2314;color:#e0b45a;border-radius:8px;padding:7px 10px")
             self.banner.setVisible(True)
         elif "已连接" not in self._conn and self._conn != "启动中…":
@@ -648,46 +776,6 @@ class SettingsWindow(QWidget):
         self.pill.setStyleSheet(
             f"background:{color}22;color:{color};border-radius:9px;padding:3px 10px;font-size:12px")
 
-    # ------------------------------------------------------------------
-    # account actions
-    # ------------------------------------------------------------------
-    def _test_token(self) -> None:
-        token = self.token.text().strip()
-        if not token:
-            self._hint(False, "先填 Token")
-            return
-        self.test_btn.setEnabled(False)
-        self._hint(None, "测试中…")
-        self._tester = TokenTester(token)
-        self._tester.done.connect(self._test_done)
-        self._tester.start()
-
-    def _test_done(self, ok: bool, msg: str) -> None:
-        self.test_btn.setEnabled(True)
-        self._hint(ok, msg)
-        if ok:
-            self.worker.refresh_now()
-
-    def _hint(self, ok: Optional[bool], msg: str) -> None:
-        color = MUTED if ok is None else ("#7ddc9a" if ok else "#ff8a80")
-        self.account_hint.setStyleSheet(f"color:{color}")
-        self.account_hint.setText(msg)
-
-    def _open_token_page(self) -> None:
-        from PySide6.QtGui import QDesktopServices
-        from PySide6.QtCore import QUrl
-        QDesktopServices.openUrl(QUrl("https://app.todoist.com/app/settings/integrations/developer"))
-
-    def _clear_token(self) -> None:
-        self.token.clear()
-        self._saved_token = ""
-        secrets_store.delete()
-        self.cfg.token = ""
-        self.cfg.save()
-        self.worker.set_token("")
-        self._update_banner()
-        self.saved.setText("已清除 Token")
-
     def _quit(self) -> None:
         self.worker.stop()
         from PySide6.QtWidgets import QApplication
@@ -696,14 +784,6 @@ class SettingsWindow(QWidget):
     def closeEvent(self, ev) -> None:
         ev.ignore()
         self.hide()
-
-
-def QListWidgetItem_(title: str, key: str, seconds: int):
-    from PySide6.QtWidgets import QListWidgetItem
-    item = QListWidgetItem()
-    item.setData(Qt.UserRole, {"key": key, "title": title, "seconds": seconds})
-    item.setFlags(item.flags() | Qt.ItemIsEditable)
-    return item
 
 
 class Tray(QSystemTrayIcon):

@@ -13,6 +13,10 @@ dependencies = [
     "Pillow>=10",
 ]
 
+[project.optional-dependencies]
+socks = ["PySocks>=1.7"]
+keyring = ["keyring>=24"]
+
 [project.scripts]
 matrixplanet = "matrixplanet.app:main"
 

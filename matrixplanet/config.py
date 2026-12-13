@@ -41,7 +41,8 @@ class Config:
     playlist: List[Dict] = field(default_factory=default_playlist)
     brightness: int = 80
     todo_refresh: int = 60       # seconds between Todoist refetches
-    token: str = ""              # Todoist API token
+    token: str = ""              # Todoist token fallback when no keychain
+    scene_settings: Dict[str, Dict] = field(default_factory=dict)
     paused: bool = False
     onboarded: bool = False
 

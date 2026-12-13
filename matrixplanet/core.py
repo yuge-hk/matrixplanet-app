@@ -198,18 +198,63 @@ def diff_box(a: Image.Image, b: Image.Image, pad: int = 2) -> Optional[Tuple[int
     return (x0, y0, x1 - x0, y1 - y0)
 
 
+CELL = 16
+THRESHOLD = 6
+
+
+def dirty_rects(a: Image.Image, b: Image.Image, cell: int = CELL,
+                threshold: int = THRESHOLD) -> list:
+    """Grid-diff two frames; return merged rectangles (x, y, w, h) in pixels."""
+    diff = ImageChops.difference(a.convert("RGB"), b.convert("RGB"))
+    r, g, bl = diff.split()
+    mask = ImageChops.lighter(ImageChops.lighter(r, g), bl)
+    mask = mask.point(lambda v: 255 if v >= threshold else 0)
+    cols, rows = a.width // cell, a.height // cell
+    small = mask.resize((cols, rows), Image.Resampling.BOX)
+    px = small.load()
+
+    def runs(row: int):
+        out, start = [], None
+        for c in range(cols):
+            on = px[c, row] > 0
+            if on and start is None:
+                start = c
+            elif not on and start is not None:
+                out.append((start, c))
+                start = None
+        if start is not None:
+            out.append((start, cols))
+        return out
+
+    rects, active = [], {}
+    for row in range(rows):
+        current = set(runs(row))
+        for run in list(active):
+            if run not in current:
+                top = active.pop(run)
+                rects.append((run[0] * cell, top * cell,
+                              (run[1] - run[0]) * cell, (row - top) * cell))
+        for run in current:
+            active.setdefault(run, row)
+    for run, top in active.items():
+        rects.append((run[0] * cell, top * cell,
+                      (run[1] - run[0]) * cell, (rows - top) * cell))
+    return rects
+
+
 def present(dev: Device, prev: Optional[Image.Image], cur: Image.Image,
-            full_ratio: float = 0.55) -> Image.Image:
-    """Send the smallest update that turns prev into cur (full frame if needed)."""
+            full_ratio: float = 0.7) -> Image.Image:
+    """Send only changed grid cells (falls back to a full frame for big changes)."""
     if prev is None or prev.size != cur.size:
         dev.send_full(to565(cur))
         return cur
-    box = diff_box(prev, cur)
-    if box is None:
+    rects = dirty_rects(prev, cur)
+    if not rects:
         return cur
-    x, y, w, h = box
-    if w * h > full_ratio * cur.width * cur.height:
+    area = sum(w * h for _, _, w, h in rects)
+    if area > full_ratio * cur.width * cur.height:
         dev.send_full(to565(cur))
     else:
-        dev.send_region(to565(cur.crop((x, y, x + w, y + h))), x, y, w, h)
+        for x, y, w, h in rects:
+            dev.send_region(to565(cur.crop((x, y, x + w, y + h))), x, y, w, h)
     return cur

@@ -1,5 +1,7 @@
 # MatrixPlanet
 
+<img src="matrixplanet/assets/icon-128.png" width="88" align="right">
+
 **把 Todoist 放到 3.5 寸 USB 副屏上。** 基于 PySide6 的桌面程序，支持 macOS /
 Windows / Linux，通过 libusb 直接驱动 CH552 方案的 320×480 小屏（协议见
 [matrixplanet-lcd](https://github.com/yuge-hk/matrixplanet-lcd)）。

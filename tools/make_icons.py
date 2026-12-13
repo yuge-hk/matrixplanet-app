@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Generate app icons (icns / ico / png) from one vector-ish master."""
+import subprocess
+from pathlib import Path
+
+from PIL import Image, ImageDraw
+
+ROOT = Path(__file__).resolve().parent.parent
+ASSETS = ROOT / "matrixplanet" / "assets"
+S = 1024
+
+BG = (15, 18, 25, 255)
+EDGE = (42, 47, 62, 255)
+ACCENT = (228, 67, 50, 255)
+WHITE = (232, 232, 236, 255)
+MUTED = (120, 124, 140, 255)
+
+
+def master() -> Image.Image:
+    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    m, r = 72, 200
+    d.rounded_rectangle([m, m, S - m, S - m], radius=r, fill=BG, outline=EDGE, width=8)
+
+    # screen: accent bar + two "task" lines
+    d.rounded_rectangle([200, 210, 824, 238], radius=14, fill=ACCENT)
+    d.rounded_rectangle([200, 330, 720, 374], radius=22, fill=WHITE)
+    d.rounded_rectangle([200, 424, 596, 468], radius=22, fill=MUTED)
+
+    # check badge
+    d.ellipse([636, 584, 892, 840], fill=ACCENT)
+    d.line([(700, 714), (772, 786), (838, 646)], fill=WHITE, width=46, joint="curve")
+    return img
+
+
+def main() -> None:
+    ASSETS.mkdir(parents=True, exist_ok=True)
+    img = master()
+    img.save(ASSETS / "icon-1024.png")
+    img.resize((512, 512), Image.LANCZOS).save(ASSETS / "icon-512.png")
+    img.resize((256, 256), Image.LANCZOS).save(ASSETS / "icon-256.png")
+    img.resize((128, 128), Image.LANCZOS).save(ASSETS / "icon-128.png")
+    img.resize((64, 64), Image.LANCZOS).save(ASSETS / "icon-64.png")
+    img.resize((32, 32), Image.LANCZOS).save(ASSETS / "icon-32.png")
+
+    img.save(ASSETS / "icon.ico",
+             sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+
+    iconset = ASSETS / "icon.iconset"
+    iconset.mkdir(exist_ok=True)
+    for size in (16, 32, 128, 256, 512):
+        img.resize((size, size), Image.LANCZOS).save(iconset / f"icon_{size}x{size}.png")
+        img.resize((size * 2, size * 2), Image.LANCZOS).save(iconset / f"icon_{size}x{size}@2x.png")
+    try:
+        subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(ASSETS / "icon.icns")],
+                       check=True)
+        print("icon.icns ok")
+    except Exception as exc:
+        print("iconutil skipped:", exc)
+    print("icons written to", ASSETS)
+
+
+if __name__ == "__main__":
+    main()

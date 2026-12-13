@@ -22,3 +22,6 @@ matrixplanet = "matrixplanet.app:main"
 
 [tool.setuptools.packages.find]
 include = ["matrixplanet*"]
+
+[tool.setuptools.package-data]
+matrixplanet = ["assets/*.json", "assets/*.svg", "assets/*.png", "assets/*.ico", "assets/*.icns"]

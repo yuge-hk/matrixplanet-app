@@ -40,7 +40,7 @@ def main() -> int:
     app.setStyleSheet(DARK_QSS)
     app.setApplicationName("MatrixPlanet")
     app.setQuitOnLastWindowClosed(False)
-    app.setWindowIcon(app_icon())
+    app.setWindowIcon(app_icon(256))
 
     worker = Worker(cfg)
     window = SettingsWindow(worker, cfg)

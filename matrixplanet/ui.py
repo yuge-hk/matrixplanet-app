@@ -69,19 +69,17 @@ QCheckBox::indicator:checked {{ background:{ACCENT}; border-color:{ACCENT};
 
 
 def app_icon(size: int = 64, paused: bool = False) -> QIcon:
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    color = (90, 94, 110, 255) if paused else (228, 67, 50, 255)
-    d.rounded_rectangle([0, 0, size - 1, size - 1], radius=size // 8, fill=color)
+    source = ASSETS / ("icon-64.png" if size <= 64 else "icon-256.png")
+    try:
+        img = Image.open(source).convert("RGBA").resize((size, size), Image.LANCZOS)
+    except Exception:
+        img = Image.new("RGBA", (size, size), (228, 67, 50, 255))
     if paused:
-        d.rectangle([size * 0.34, size * 0.28, size * 0.45, size * 0.72], fill=(255, 255, 255, 255))
-        d.rectangle([size * 0.55, size * 0.28, size * 0.66, size * 0.72], fill=(255, 255, 255, 255))
-    else:
-        try:
-            f = ImageFont.truetype("/Library/Fonts/Arial Unicode.ttf", int(size * 0.62))
-        except OSError:
-            f = ImageFont.load_default()
-        d.text((size * 0.18, size * 0.10), "M", font=f, fill=(255, 255, 255, 255))
+        gray = img.convert("L").convert("RGBA")
+        img = Image.blend(img, gray, 0.7)
+        d = ImageDraw.Draw(img)
+        d.rectangle([size * 0.36, size * 0.30, size * 0.45, size * 0.70], fill=(255, 255, 255, 230))
+        d.rectangle([size * 0.55, size * 0.30, size * 0.64, size * 0.70], fill=(255, 255, 255, 230))
     return QIcon(QPixmap.fromImage(
         QImage(img.tobytes(), size, size, size * 4, QImage.Format_RGBA8888).copy()))
 
